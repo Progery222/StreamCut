@@ -6,6 +6,7 @@ import re
 from config import settings
 from models.schemas import PostItem, TranscriptSegment, VideoMoment
 from openai import AsyncOpenAI
+from utils.text_formatters import to_unicode_bold
 
 logger = logging.getLogger(__name__)
 
@@ -14,20 +15,23 @@ _SYSTEM_PROMPTS = {
         "Ты — deep аналитик и автор контента. Напиши 3-5 осмысленных постов для Threads (лимит 500 символов), "
         "основанных на ключевых идеях видео. Пиши от лица автора видео, используя его стиль и манеру речи. "
         "Каждый пост должен раскрывать одну конкретную идею. Не повторяйся. "
-        "{theme_block} {style_block} "
-        'Верни ТОЛЬКО JSON: {{"posts": [{{"content": "пост 1"}}, ...]}}. Никакого текста до или после JSON.'
+        "{theme_block} {style_block} {language_block} "
+        "Начни каждый пост с короткого цепляющего крючка (hook) — одной фразы, которая захватывает внимание. Затем напиши основную часть (body). "
+        'Верни ТОЛЬКО JSON: {{"posts": [{{"hook": "крючок 1", "body": "текст 1"}}, ...]}}. Никакого текста до или после JSON.'
     ),
     "trigger": (
         "Ты — автор провокационного контента. Найди 2-4 спорных/цепляющих ракурса из видео и напиши посты для X/Twitter "
         "(лимит 280 символов). Пиши в стиле автора видео. "
-        "{theme_block} {style_block} "
-        'Верни ТОЛЬКО JSON: {{"posts": [{{"content": "пост 1"}}, ...]}}. Никакого текста до или после JSON.'
+        "{theme_block} {style_block} {language_block} "
+        "Начни каждый пост с короткого цепляющего крючка (hook) — одной фразы, которая захватывает внимание. Затем напиши основную часть (body). "
+        'Верни ТОЛЬКО JSON: {{"posts": [{{"hook": "крючок 1", "body": "текст 1"}}, ...]}}. Никакого текста до или после JSON.'
     ),
     "bite": (
         "Ты — мастер ёмких фраз. Извлеки 3-5 самых цепляющих цитат/фактов/инсайтов из видео и напиши по одной ёмкой фразе "
         "для X/Twitter (лимит 280 символов). "
-        "{theme_block} {style_block} "
-        'Верни ТОЛЬКО JSON: {{"posts": [{{"content": "пост 1"}}, ...]}}. Никакого текста до или после JSON.'
+        "{theme_block} {style_block} {language_block} "
+        "Начни каждый пост с короткого цепляющего крючка (hook) — одной фразы, которая захватывает внимание. Затем напиши основную часть (body). "
+        'Верни ТОЛЬКО JSON: {{"posts": [{{"hook": "крючок 1", "body": "текст 1"}}, ...]}}. Никакого текста до или после JSON.'
     ),
 }
 
@@ -86,6 +90,7 @@ class PostGenerator:
         transcript: list[TranscriptSegment],
         moments: list[VideoMoment] | None = None,
         post_footer: str | None = None,
+        language: str = "auto",
     ) -> list[PostItem]:
         if not transcript:
             logger.warning("Пустой транскрипт — посты не сгенерированы")
@@ -98,20 +103,20 @@ class PostGenerator:
             filtered = transcript
 
         # Step 2: Extract theme and style (1 call each, non-blocking)
-        theme = await self._extract_theme(filtered)
-        style = await self._extract_style(filtered)
+        theme = await self._extract_theme(filtered, language)
+        style = await self._extract_style(filtered, language)
 
         # Step 3: Split filtered transcript into chunks
         chunks = self._split_into_chunks(filtered)
         logger.info(f"Транскрипт разбит на {len(chunks)} чанков, тема='{theme}', стиль='{style}'")
 
-        # Step 4: Generate posts per chunk with theme+style in prompts
+        # Step 4: Generate posts per chunk with theme+style+language in prompts
         all_tasks = []
         task_meta = []
         for chunk_idx, chunk in enumerate(chunks):
             chunk_text = self._format_transcript(chunk)
             for post_type in ["meaningful", "trigger", "bite"]:
-                all_tasks.append(self._generate_posts_from_chunk(chunk_text, post_type, theme, style))
+                all_tasks.append(self._generate_posts_from_chunk(chunk_text, post_type, theme, style, language))
                 task_meta.append((chunk_idx, post_type))
 
         results = await asyncio.gather(*all_tasks, return_exceptions=True)
@@ -253,10 +258,19 @@ class PostGenerator:
         post_type: str,
         theme: str | None = None,
         style: str | None = None,
+        language: str = "auto",
     ) -> list[str]:
         theme_block = f"Тема видео: {theme}. Оформи посты вокруг этой темы." if theme else ""
         style_block = f"Стиль автора: {style}. Пиши в этом стиле." if style else ""
-        system_prompt = _SYSTEM_PROMPTS[post_type].format(theme_block=theme_block, style_block=style_block)
+        lang_instruction = {
+            "auto": "на языке оригинального видео",
+            "en": "на английском языке",
+            "ru": "на русском языке",
+        }.get(language, f"на языке: {language}")
+        language_block = f"ВАЖНО: Пиши все посты {lang_instruction}."
+        system_prompt = _SYSTEM_PROMPTS[post_type].format(
+            theme_block=theme_block, style_block=style_block, language_block=language_block
+        )
         user_prompt = f"Вот фрагмент транскрипта видео:\n\n{chunk_text}\n\nСгенерируй посты согласно инструкции."
 
         raw = await self._call_llm(system_prompt, user_prompt)
@@ -268,21 +282,44 @@ class PostGenerator:
             raw = await self._call_llm(system_prompt, user_prompt)
             data = self._parse_json_response(raw)
 
+        def _format_post(p: dict) -> str:
+            hook = p.get("hook")
+            body = p.get("body")
+            content = p.get("content")
+            if hook is not None and body is not None:
+                try:
+                    bold_hook = to_unicode_bold(str(hook).strip())
+                except Exception as e:
+                    logger.warning("Ошибка форматирования хука: %s", e)
+                    bold_hook = str(hook).strip()
+                return f"{bold_hook}\n\n{str(body).strip()}"
+            elif hook is not None:
+                try:
+                    return to_unicode_bold(str(hook).strip())
+                except Exception as e:
+                    logger.warning("Ошибка форматирования хука: %s", e)
+                    return str(hook).strip()
+            elif body is not None:
+                return str(body).strip()
+            elif content is not None:
+                return str(content).strip()
+            return ""
+
         contents: list[str] = []
         if isinstance(data, dict):
             posts = data.get("posts", [])
             if isinstance(posts, list):
                 for p in posts:
                     if isinstance(p, dict):
-                        contents.append(str(p.get("content", "")).strip())
+                        contents.append(_format_post(p))
                     elif isinstance(p, str):
                         contents.append(p.strip())
-            elif "content" in data:
-                contents.append(str(data.get("content", "")).strip())
+            else:
+                contents.append(_format_post(data))
         elif isinstance(data, list):
             for p in data:
                 if isinstance(p, dict):
-                    contents.append(str(p.get("content", "")).strip())
+                    contents.append(_format_post(p))
                 elif isinstance(p, str):
                     contents.append(p.strip())
         elif isinstance(data, str):
@@ -354,15 +391,20 @@ class PostGenerator:
             logger.warning("Ошибка batch-рейтинга постов: %s", e)
             return posts
 
-    async def _extract_theme(self, segments: list[TranscriptSegment]) -> str | None:
+    async def _extract_theme(self, segments: list[TranscriptSegment], language: str = "auto") -> str | None:
         transcript_text = " ".join(seg.text for seg in segments)[:3000]
 
         if len(transcript_text) < 50:
             return None
 
+        lang_instruction = {
+            "auto": "на языке оригинального видео",
+            "en": "на английском языке",
+            "ru": "на русском языке",
+        }.get(language, f"на языке: {language}")
         system_prompt = (
-            "Ты — аналитик контента. Определи главную тему видео и ключевые angle "
-            "на основе транскрипта. Верни ТОЛЬКО JSON: "
+            f"Ты — аналитик контента. Определи главную тему видео и ключевые angle "
+            f"на основе транскрипта. ВАЖНО: Пиши ответ {lang_instruction}. Верни ТОЛЬКО JSON: "
             '{{"theme": "короткая тема 2-3 слова", "angles": ["angle1", "angle2", "angle3"]}}'
         )
         user_prompt = f"Вот транскрипт видео:\n\n{transcript_text}"
@@ -462,15 +504,20 @@ class PostGenerator:
             lines.append(f"[{seg.start:.1f}] {seg.text}")
         return "\n".join(lines)
 
-    async def _extract_style(self, segments: list[TranscriptSegment]) -> str | None:
+    async def _extract_style(self, segments: list[TranscriptSegment], language: str = "auto") -> str | None:
         transcript_text = " ".join(seg.text.strip() for seg in segments)
         if len(transcript_text) < 50:
             return None
 
         truncated = transcript_text[:2000]
+        lang_instruction = {
+            "auto": "на языке оригинального видео",
+            "en": "на английском языке",
+            "ru": "на русском языке",
+        }.get(language, f"на языке: {language}")
         system_prompt = (
-            "Ты — аналитик стиля речи. Определи стиль спикера на основе транскрипта: "
-            "тон, лексика, характерные выражения, юмор. "
+            f"Ты — аналитик стиля речи. Определи стиль спикера на основе транскрипта: "
+            f"тон, лексика, характерные выражения, юмор. ВАЖНО: Пиши ответ {lang_instruction}. "
             'Верни ТОЛЬКО JSON: {{"tone": "tone_descriptor", "vocabulary": "level", '
             '"expressions": ["expr1", ...], "humor": "type_or_none", '
             '"style_summary": "краткое описание стиля в 1-2 предложениях"}}'
