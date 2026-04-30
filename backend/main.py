@@ -257,7 +257,7 @@ async def get_job(job_id: str, username: str = Depends(get_current_user)):
 
 
 @app.get("/jobs/{job_id}/posts-txt")
-async def download_posts_txt(job_id: str, username: str = Depends(get_current_user)):
+async def download_posts_txt(job_id: str, footer: str = "", username: str = Depends(get_current_user)):
     owner = redis_client.get(f"job:{job_id}:owner")
     if owner and owner.decode() != username:
         raise HTTPException(status_code=403, detail="Нет доступа")
@@ -286,6 +286,8 @@ async def download_posts_txt(job_id: str, username: str = Depends(get_current_us
             header = f"=== {post_type} ({platform}) ==="
         lines.append(header)
         lines.append(content)
+        if footer:
+            lines.append(footer)
         lines.append("")
 
     text = "\n".join(lines)

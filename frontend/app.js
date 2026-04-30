@@ -329,7 +329,6 @@ async function startBatchProcessing(urls) {
         publish_targets: getPublishTargets(),
         min_duration: 15,
         max_duration: 60,
-        post_footer: document.getElementById("post-footer").value || null,
       }),
     });
     if (!response.ok) {
@@ -508,7 +507,6 @@ async function startProcessing() {
         publish_targets: getPublishTargets(),
         min_duration: 15,
         max_duration: 60,
-        post_footer: document.getElementById("post-footer").value || null,
       }),
     });
     if (!response.ok) {
@@ -753,6 +751,11 @@ function _renderPosts(posts) {
     grid.appendChild(card);
   });
   window._lastPosts = posts;
+  posts.forEach(p => {
+    if (p._originalContent === undefined) p._originalContent = p.content;
+  });
+  const footerBar = document.getElementById("posts-footer-bar");
+  if (footerBar) footerBar.style.display = "flex";
 }
 
 function copyPostText(index) {
@@ -768,9 +771,24 @@ function copyPostText(index) {
   });
 }
 
+function applyFooter() {
+  const footer = document.getElementById("result-footer").value.trim();
+  if (!window._lastPosts) return;
+  window._lastPosts.forEach((post) => {
+    post.content = (post._originalContent !== undefined ? post._originalContent : post.content);
+    if (footer) {
+      post.content += "\n\n" + footer;
+    }
+  });
+  _renderPosts(window._lastPosts);
+}
+
 async function downloadPostsTxt(jobId) {
   try {
-    const res = await fetch(`${API_BASE}/jobs/${jobId}/posts-txt`, { headers: authHeaders() });
+    const footer = document.getElementById("result-footer")?.value.trim() || "";
+    let fetchUrl = `${API_BASE}/jobs/${jobId}/posts-txt`;
+    if (footer) fetchUrl += `?footer=${encodeURIComponent(footer)}`;
+    const res = await fetch(fetchUrl, { headers: authHeaders() });
     if (!res.ok) throw new Error("Ошибка скачивания");
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -814,6 +832,11 @@ function resetUI() {
   document.getElementById("batch-jobs-list").innerHTML = "";
   document.getElementById("shorts-grid").innerHTML = "";
   document.getElementById("posts-grid").innerHTML = "";
+  const footerBar = document.getElementById("posts-footer-bar");
+  if (footerBar) {
+    footerBar.style.display = "none";
+    document.getElementById("result-footer").value = "";
+  }
   document.querySelectorAll(".tab-btn").forEach((btn) => btn.classList.remove("hidden", "active"));
   document.querySelector('.tab-btn[data-tab="video"]').classList.add("active");
   document.getElementById("tab-video").style.display = "block";
@@ -874,10 +897,6 @@ function updateModeUI() {
   } else {
     panel.classList.remove("posts-mode");
   }
-  const footerItem = document.getElementById("post-footer-item");
-  if (footerItem) {
-    footerItem.style.display = mode === "shorts" ? "none" : "";
-  }
 }
 
 function collectSettings() {
@@ -892,7 +911,6 @@ function collectSettings() {
     caption_position: document.getElementById("caption-position").value,
     add_watermark: document.getElementById("add-watermark").checked,
     output_mode: document.querySelector('input[name="output-mode"]:checked')?.value || "shorts",
-    post_footer: document.getElementById("post-footer").value || null,
   };
 }
 
@@ -906,7 +924,6 @@ function applySettings(s) {
   document.getElementById("footage-category").value = s.footage_category || "";
   document.getElementById("caption-position").value = s.caption_position || "auto";
   document.getElementById("add-watermark").checked = s.add_watermark !== false;
-  document.getElementById("post-footer").value = s.post_footer || "";
   if (s.output_mode) {
     const radio = document.querySelector(`input[name="output-mode"][value="${s.output_mode}"]`);
     if (radio) radio.checked = true;

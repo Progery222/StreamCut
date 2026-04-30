@@ -412,7 +412,7 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                 )
 
         if segments is None:
-            # Need video for Whisper
+            # Need audio for Whisper
             if skip_download and provided_video_path:
                 video_path = Path(provided_video_path)
                 update_job_state(
@@ -433,7 +433,7 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                         job_id,
                         "transcribing",
                         mapped,
-                        f"Подготовка видео для транскрипции... {percent}%",
+                        f"Скачивание аудио... {percent}%",
                         steps=_build_steps("download", f"{percent}%", done_steps, steps),
                     )
 
@@ -441,19 +441,18 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                     job_id,
                     "transcribing",
                     2,
-                    "Подготовка видео для транскрипции...",
-                    steps=_build_steps("download", "Подготовка...", done_steps, steps),
+                    "Скачивание аудио...",
+                    steps=_build_steps("download", "Скачивание...", done_steps, steps),
                 )
-                logger.info(f"[{job_id}] Скачивание: {url}")
+                logger.info(f"[{job_id}] Скачивание аудио: {url}")
 
-                video_path = await downloader.download(
+                video_path = await downloader.download_audio(
                     url=url,
                     job_id=job_id,
-                    max_duration=settings.max_video_duration,
                     progress_callback=on_download_progress,
                 )
                 done_steps.append("download")
-                logger.info(f"[{job_id}] Видео скачано: {video_path}")
+                logger.info(f"[{job_id}] Аудио скачано: {video_path}")
 
             # Check cache
             cache_key = hashlib.md5(f"{url}:{language}".encode()).hexdigest()
