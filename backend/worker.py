@@ -19,7 +19,7 @@ from services.post_generator import PostGenerator
 from services.reframer import SmartReframer
 from services.subtitle_extractor import SubtitleExtractor
 from services.transcriber import AudioTranscriber
-from utils.helpers import cleanup_old_files
+from utils.helpers import cleanup_directory, cleanup_old_files
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -181,6 +181,9 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
             logger.info(f"[{job_id}] Используем готовый файл: {video_path}")
             done_steps.append("download")
         else:
+            # Clean up old downloads before fetching new video
+            cleanup_directory(settings.downloads_path)
+            logger.info(f"[{job_id}] Очистка папки downloads")
 
             def on_download_progress(percent):
                 mapped = 2 + int(percent * 0.18)  # 2-20%
@@ -425,6 +428,9 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                 logger.info(f"[{job_id}] Используем готовый файл: {video_path}")
                 done_steps.append("download")
             else:
+                # Clean up old downloads before fetching new video
+                cleanup_directory(settings.downloads_path)
+                logger.info(f"[{job_id}] Очистка папки downloads")
                 downloader = VideoDownloader(settings.downloads_path)
 
                 def on_download_progress(percent):
@@ -539,7 +545,7 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
         )
         logger.info(f"[{job_id}] Генерация постов...")
         post_footer = options.get("post_footer")
-        posts = await post_generator.generate_posts(segments, moments=None, post_footer=post_footer)
+        posts = await post_generator.generate_posts(segments, moments=None, post_footer=post_footer, language=language)
         done_steps.append("generate_posts")
 
         update_job_state(
@@ -607,6 +613,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                     steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
                 )
         else:
+            # Clean up old downloads before fetching new video
+            cleanup_directory(settings.downloads_path)
+            logger.info(f"[{job_id}] Очистка папки downloads")
 
             def on_download_progress(percent):
                 mapped = 2 + int(percent * 0.18)
@@ -775,7 +784,7 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             )
             logger.info(f"[{job_id}] Генерация постов...")
             post_footer = options.get("post_footer")
-            posts = await post_generator.generate_posts(segments, moments, post_footer=post_footer)
+            posts = await post_generator.generate_posts(segments, moments, post_footer=post_footer, language=language)
             _write_posts_to_state(job_id, posts)
             done_steps.append("generate_posts")
             return posts
