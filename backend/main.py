@@ -114,6 +114,7 @@ async def create_job(request: CreateJobRequest, username: str = Depends(get_curr
         message="Задача создана",
         progress=0,
         video_title=None,
+        post_collection_id=None,
     )
 
 
@@ -168,6 +169,7 @@ async def create_batch(request: CreateBatchRequest, username: str = Depends(get_
                 message=f"В очереди: {url[:60]}",
                 progress=0,
                 video_title=None,
+                post_collection_id=None,
             )
         )
 
@@ -205,6 +207,7 @@ async def get_batch(batch_id: str, username: str = Depends(get_current_user)):
                 posts=data.get("posts"),
                 error=data.get("error"),
                 video_title=data.get("video_title"),
+                post_collection_id=data.get("post_collection_id"),
             )
         )
 
@@ -233,6 +236,7 @@ async def list_jobs(username: str = Depends(get_current_user)):
                         posts=data.get("posts"),
                         error=data.get("error"),
                         video_title=data.get("video_title"),
+                        post_collection_id=data.get("post_collection_id"),
                     )
                 )
     return jobs
@@ -260,6 +264,7 @@ async def get_job(job_id: str, username: str = Depends(get_current_user)):
         posts=data.get("posts"),
         error=data.get("error"),
         video_title=data.get("video_title"),
+        post_collection_id=data.get("post_collection_id"),
     )
 
 

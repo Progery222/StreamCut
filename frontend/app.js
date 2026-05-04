@@ -799,6 +799,9 @@ function _renderPosts(posts) {
     if (p._originalContent === undefined) {
       p._originalContent = p.hook ? `${p.hook}\n\n${p.body || ""}` : p.content;
     }
+    if (p._originalBody === undefined && p.body !== undefined) {
+      p._originalBody = p.body;
+    }
   });
 }
 
@@ -857,7 +860,14 @@ function applySectionText(platform, text) {
   window._lastPosts.forEach((post) => {
     if ((post.platform || "text") === platform) {
       if (post._originalContent === undefined) post._originalContent = post.content;
-      post.content = post._originalContent + "\n\n" + text;
+      if (post._originalBody === undefined && post.body !== undefined) post._originalBody = post.body;
+
+      if (post.hook && post.body !== undefined) {
+        post.body = post._originalBody + "\n\n" + text;
+        post.content = post.hook + "\n\n" + post.body;
+      } else {
+        post.content = post._originalContent + "\n\n" + text;
+      }
     }
   });
 
@@ -867,9 +877,13 @@ function applySectionText(platform, text) {
       const idx = parseInt(card.dataset.index);
       const post = window._lastPosts[idx];
       if (!post) return;
-      const contentEl = card.querySelector(".post-content")
-        || card.querySelector(".post-body");
-      if (contentEl) contentEl.textContent = post.content;
+      if (post.hook && post.body !== undefined) {
+        const bodyEl = card.querySelector(".post-body");
+        if (bodyEl) bodyEl.textContent = post.body;
+      } else {
+        const contentEl = card.querySelector(".post-content") || card.querySelector(".post-body");
+        if (contentEl) contentEl.textContent = post.content;
+      }
       card.querySelector(".post-chars").textContent = `${post.content.length} симв.`;
     });
   }
