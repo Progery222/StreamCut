@@ -118,13 +118,19 @@ def _build_steps(active_id: str, detail: str = None, done_ids: list = None, step
 
 
 def update_job_state(job_id: str, status: str, progress: int, message: str, **kwargs):
-    data = {
+    key = f"job:{job_id}:state"
+    raw = _redis.get(key)
+    if raw:
+        data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+    else:
+        data = {}
+    data.update({
         "status": status,
         "progress": progress,
         "message": message,
         **kwargs,
-    }
-    _redis.setex(f"job:{job_id}:state", 86400, json.dumps(data))
+    })
+    _redis.setex(key, 86400, json.dumps(data))
 
 
 def _write_posts_to_state(job_id: str, posts: list[PostItem]):
@@ -598,7 +604,7 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
         )
         logger.info(f"[{job_id}] Готово! {len(posts)} постов")
 
-        return {"status": "done", "posts": posts}
+        return {"status": "done", "posts": [p.model_dump() for p in posts]}
 
     except Exception as e:
         logger.error(f"[{job_id}] Ошибка: {e}", exc_info=True)
@@ -850,7 +856,7 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
         )
         logger.info(f"[{job_id}] Готово! {len(shorts)} шортсов и {len(posts)} постов")
 
-        return {"status": "done", "shorts": shorts, "posts": posts}
+        return {"status": "done", "shorts": shorts, "posts": [p.model_dump() for p in posts]}
 
     except Exception as e:
         logger.error(f"[{job_id}] Ошибка: {e}", exc_info=True)
