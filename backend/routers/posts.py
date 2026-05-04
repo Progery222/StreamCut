@@ -19,8 +19,8 @@ _TYPE_EMOJIS = {
 }
 
 _PLATFORM_LABELS = {
-    "Threads": "Threads",
-    "X": "X / Twitter",
+    "threads": "Threads",
+    "x": "X / Twitter",
 }
 
 
@@ -65,6 +65,7 @@ def list_posts(
     if platform:
         collections = [c for c in collections if any(post.get("platform") == platform for post in c.get("posts", []))]
 
+    limit = min(limit, 100)
     collections = collections[offset : offset + limit]
 
     result = []

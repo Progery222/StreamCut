@@ -270,8 +270,8 @@ _TYPE_EMOJIS = {
 }
 
 _PLATFORM_LABELS = {
-    "Threads": "Threads",
-    "X": "X / Twitter",
+    "threads": "Threads",
+    "x": "X / Twitter",
 }
 
 

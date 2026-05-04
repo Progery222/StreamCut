@@ -90,6 +90,7 @@ class JobResponse(BaseModel):
     posts: list[PostItem] | None = None
     error: str | None = None
     video_title: str | None = None
+    post_collection_id: str | None = None
 
 
 class VideoMoment(BaseModel):

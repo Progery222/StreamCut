@@ -867,7 +867,9 @@ function applySectionText(platform, text) {
       const idx = parseInt(card.dataset.index);
       const post = window._lastPosts[idx];
       if (!post) return;
-      card.querySelector(".post-content").textContent = post.content;
+      const contentEl = card.querySelector(".post-content")
+        || card.querySelector(".post-body");
+      if (contentEl) contentEl.textContent = post.content;
       card.querySelector(".post-chars").textContent = `${post.content.length} симв.`;
     });
   }

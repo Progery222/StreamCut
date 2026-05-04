@@ -267,7 +267,7 @@ class PostGenerator:
         theme: str | None = None,
         style: str | None = None,
         language: str = "auto",
-    ) -> list[str]:
+    ) -> list[dict]:
         theme_block = f"Тема видео: {theme}. Оформи посты вокруг этой темы." if theme else ""
         style_block = f"Стиль автора: {style}. Пиши в этом стиле." if style else ""
         lang_instruction = {
