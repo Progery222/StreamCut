@@ -55,6 +55,15 @@ class VideoDownloader:
         def _download():
             from services.storage import storage
 
+            # Helper: extract title via yt-dlp without downloading
+            def _extract_title():
+                try:
+                    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                        return info.get("title") if info else None
+                except Exception:
+                    return None
+
             # 0) If url is a local file path, copy it directly
             local_path = Path(url)
             if local_path.exists() and local_path.is_file():
@@ -77,7 +86,8 @@ class VideoDownloader:
 
                     shutil.copy2(cached, target)
                     logger.info(f"Video from local cache: {cached}")
-                    return target, None
+                    title = _extract_title()
+                    return target, title
 
             # 2) Check MinIO cache
             if storage.enabled:
@@ -86,7 +96,8 @@ class VideoDownloader:
                     target = self.output_dir / f"{job_id}.{ext}"
                     if storage.download(s3_key, target):
                         logger.info(f"Video from MinIO cache: {s3_key}")
-                        return target, None
+                        title = _extract_title()
+                        return target, title
 
             # 3) Download fresh
             ydl_opts = self._get_ydl_opts(job_id, progress_callback)
@@ -98,6 +109,7 @@ class VideoDownloader:
                     raise ValueError("Не удалось получить информацию о видео")
 
                 duration = info.get("duration", 0)
+
                 if max_duration > 0 and duration > max_duration:
                     raise ValueError(f"Видео слишком длинное: {duration}с (максимум {max_duration}с)")
 
@@ -138,6 +150,15 @@ class VideoDownloader:
         def _download():
             from services.storage import storage
 
+            # Helper: extract title via yt-dlp without downloading
+            def _extract_title():
+                try:
+                    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                        return info.get("title") if info else None
+                except Exception:
+                    return None
+
             # 0) If url is a local audio file path, copy it directly
             local_path = Path(url)
             if local_path.exists() and local_path.is_file():
@@ -160,7 +181,8 @@ class VideoDownloader:
 
                     shutil.copy2(cached, target)
                     logger.info(f"Audio from local cache: {cached}")
-                    return target, None
+                    title = _extract_title()
+                    return target, title
 
             # 2) Check MinIO cache
             if storage.enabled:
@@ -169,7 +191,8 @@ class VideoDownloader:
                     target = self.output_dir / f"{job_id}.{ext}"
                     if storage.download(s3_key, target):
                         logger.info(f"Audio from MinIO cache: {s3_key}")
-                        return target, None
+                        title = _extract_title()
+                        return target, title
 
             # 3) Download fresh audio
             output_template = str(self.output_dir / f"{job_id}.%(ext)s")
