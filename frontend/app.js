@@ -863,7 +863,7 @@ function applySectionText(platform, text) {
       if (post._originalBody === undefined && post.body !== undefined) post._originalBody = post.body;
 
       if (post.hook && post.body !== undefined) {
-        post.body = post._originalBody + "\n\n" + text;
+        post.body = (post._originalBody || "") + "\n\n" + text;
         post.content = post.hook + "\n\n" + post.body;
       } else {
         post.content = post._originalContent + "\n\n" + text;
@@ -927,7 +927,7 @@ function switchResultTab(tab) {
     document.getElementById("results-section").style.display = "block";
     document.getElementById("results-title").textContent = "История коллекций";
     document.getElementById("collection-detail").style.display = "none";
-    document.getElementById("history-list").style.display = "block";
+document.getElementById("tab-history-list").style.display = "block";
     loadPostHistory();
   }
 }
@@ -949,7 +949,7 @@ async function loadPostHistory(search) {
 }
 
 function renderCollections(collections) {
-  const list = document.getElementById("history-list");
+  const list = document.getElementById("tab-history-list");
   if (!collections || collections.length === 0) {
     list.innerHTML = `<div class="history-empty">Нет сохраненных коллекций</div>`;
     return;
@@ -987,7 +987,7 @@ async function loadCollectionDetail(id) {
     const data = await res.json();
 
     const detail = document.getElementById("collection-detail");
-    const list = document.getElementById("history-list");
+    const list = document.getElementById("tab-history-list");
     list.style.display = "none";
     detail.style.display = "block";
 
@@ -1034,7 +1034,7 @@ async function loadCollectionDetail(id) {
 
 function closeCollectionDetail() {
   document.getElementById("collection-detail").style.display = "none";
-  document.getElementById("history-list").style.display = "block";
+  document.getElementById("tab-history-list").style.display = "block";
 }
 
 async function deleteCollection(id) {
