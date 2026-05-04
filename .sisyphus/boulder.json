@@ -20,6 +20,24 @@
       "agent": "Sisyphus-Junior",
       "category": "quick",
       "updated_at": "2026-05-04T08:49:19.435Z"
+    },
+    "todo:6": {
+      "task_key": "todo:6",
+      "task_label": "6",
+      "task_title": "Posts Router — CRUD, Search, Download API",
+      "session_id": "ses_20dc9c2c5ffe2N2qyXKUpfu0R0",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-05-04T09:05:38.629Z"
+    },
+    "todo:7": {
+      "task_key": "todo:7",
+      "task_label": "7",
+      "task_title": "Worker Post Persistence — Save Posts to Redis After Generation",
+      "session_id": "ses_20dc25bd5ffeLoRbj2xpB64j0I",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-05-04T09:11:49.543Z"
     }
   },
   "previous_plan": "hook-bold-text"

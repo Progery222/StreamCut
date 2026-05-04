@@ -3,13 +3,15 @@ import hashlib
 import json
 import logging
 import re
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import redis as redis_lib
 from celery import Celery
 from celery.schedules import crontab
 from config import settings
-from models.schemas import PostItem, TranscriptSegment
+from models.schemas import PostItem, SavedPostCollection, TranscriptSegment
 from services.analyzer import MomentAnalyzer
 from services.caption_renderer import CaptionRenderer
 from services.cutter import VideoCutter
@@ -145,6 +147,27 @@ def _write_video_title_to_state(job_id: str, video_title: str | None):
         data = {}
     data["video_title"] = video_title
     _redis.setex(key, 86400, json.dumps(data))
+
+
+def _save_posts_collection(job_id: str, username: str, posts: list[PostItem]) -> str:
+    collection_id = str(uuid4())
+    video_title = None
+    key = f"job:{job_id}:state"
+    raw = _redis.get(key)
+    if raw:
+        data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+        video_title = data.get("video_title")
+
+    collection = SavedPostCollection(
+        id=collection_id,
+        username=username,
+        video_title=video_title or "",
+        posts=posts,
+        created_at=datetime.now(UTC).isoformat(),
+        job_id=job_id,
+    )
+    _redis.hset(f"posts:{username}", collection_id, json.dumps(collection.model_dump()))
+    return collection_id
 
 
 @celery_app.task(bind=True, name="process_video")
@@ -561,6 +584,9 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
         posts = await post_generator.generate_posts(segments, moments=None, post_footer=post_footer, language=language)
         done_steps.append("generate_posts")
 
+        username = options.get("username", "")
+        collection_id = _save_posts_collection(job_id, username, posts)
+
         update_job_state(
             job_id,
             "done",
@@ -568,6 +594,7 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
             f"Готово! Создано {len(posts)} постов",
             steps=_build_steps("done", None, done_steps, steps),
             posts=[p.model_dump() for p in posts],
+            post_collection_id=collection_id,
         )
         logger.info(f"[{job_id}] Готово! {len(posts)} постов")
 
@@ -801,10 +828,12 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             post_footer = options.get("post_footer")
             posts = await post_generator.generate_posts(segments, moments, post_footer=post_footer, language=language)
             _write_posts_to_state(job_id, posts)
+            username = options.get("username", "")
+            collection_id = _save_posts_collection(job_id, username, posts)
             done_steps.append("generate_posts")
-            return posts
+            return posts, collection_id
 
-        posts, shorts = await asyncio.gather(
+        (posts, collection_id), shorts = await asyncio.gather(
             _generate_posts_task(),
             _render_shorts(job_id, url, video_path, moments, segments, options, done_steps, steps),
         )
@@ -817,6 +846,7 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             steps=_build_steps("done", None, done_steps, steps),
             shorts=shorts,
             posts=[p.model_dump() for p in posts],
+            post_collection_id=collection_id,
         )
         logger.info(f"[{job_id}] Готово! {len(shorts)} шортсов и {len(posts)} постов")
 

@@ -76,21 +76,108 @@
 - Redis data now survives container restarts — critical for job state, users, OAuth tokens, presets
 
 
-## 2025-05-04 � PostItem Model Update (Wave 1)
+## 2025-05-04: PostItem Model Update (Wave 1)
 
-- Added hook: str | None = None and ody: str | None = None to PostItem in ackend/models/schemas.py`n- Modified _format_post() in ackend/services/post_generator.py to return dicts with content, hook, ody instead of plain strings
-- Updated generate_posts() to pass hook and ody through to PostItem constructor
-- _rate_posts_batch() unchanged � it reads p['content'] which still exists in the dicts
+- Added hook: str | None = None and body: str | None = None to PostItem in backend/models/schemas.py
+- Modified _format_post() in backend/services/post_generator.py to return dicts with content, hook, body instead of plain strings
+- Updated generate_posts() to pass hook and body through to PostItem constructor
+- _rate_posts_batch() unchanged — it reads p['content'] which still exists in the dicts
 - Deduplication logic updated to use content string as the dedup key while preserving full dicts
 - content field remains the combined display string (backward compatible)
 - All 24 tests pass, ruff check clean on modified files
-- PostItem usages found: worker.py (import + _write_posts_to_state), schemas.py (JobResponse field), post_generator.py (import + return type + constructor) � all compatible with new optional fields
+- PostItem usages found: worker.py (import + _write_posts_to_state), schemas.py (JobResponse field), post_generator.py (import + return type + constructor) — all compatible with new optional fields
 
 
 ## Task: Video Title Storage in Job State
-- Modified JobResponse to include ideo_title: str | None = None for backward compatibility.
-- Changed VideoDownloader.download() and download_audio() to return 	uple[Path, str | None] � title extracted from yt-dlp info_dict during fresh downloads; None for cache/local hits.
+- Modified JobResponse to include video_title: str | None = None for backward compatibility.
+- Changed VideoDownloader.download() and download_audio() to return tuple[Path, str | None] — title extracted from yt-dlp info_dict during fresh downloads; None for cache/local hits.
 - Added _write_video_title_to_state() helper in worker.py (read-modify-write pattern on Redis job:{id}:state).
-- Updated all JobResponse constructions in main.py to include ideo_title.
+- Updated all JobResponse constructions in main.py to include video_title.
 - All 24 tests pass; ruff formatting applied.
+
+
+
+## Task: Posts Router CRUD Endpoints (2026-05-04)
+
+### Changes Made
+- Created backend/routers/posts.py with 4 endpoints:
+  - GET /posts — list collections with search, platform, limit, offset filtering
+  - GET /posts/{id} — return full SavedPostCollection
+  - DELETE /posts/{id} — delete collection from Redis hash
+  - GET /posts/{id}/download — return formatted .txt with hook/body separation, platform labels, emojis
+- Registered router in backend/main.py: app.include_router(posts_router, prefix='/posts', tags=['posts'])
+
+### Redis Pattern
+- Key: posts:{username} (Redis hash)
+- Field: collection_id
+- Value: JSON string of SavedPostCollection
+- No TTL (per project conventions)
+- Uses hgetall, hget, hdel, hlen, delete operations
+
+### Auth
+- All endpoints use Depends(get_current_user)
+- Guest users get 'guest' as username (fallback from auth module)
+
+### Verification
+- python -m ruff check backend/routers/posts.py backend/main.py — clean
+- python -m ruff format backend/routers/posts.py backend/main.py — formatted
+- python -m pytest tests/ -v — all 24 tests pass
+
+### Download Format
+- Header with video title emoji (📹)
+- Per-post sections with type emoji (🧵 meaningful, 🔥 trigger, 💥 bite)
+- Platform label (Threads, X / Twitter)
+- Explicit 🔥 HOOK: and 📝 BODY: labels when fields present
+- Fallback to content field if hook/body missing
+- Safe filename from video title (alphanumeric + spaces/dashes only)
+
+
+## Task: Update GET /jobs/{job_id}/posts-txt Endpoint (2026-05-04)
+
+### Changes Made
+- Updated `download_posts_txt` endpoint in `backend/main.py` (lines 278-332)
+- Added `_TYPE_EMOJIS` and `_PLATFORM_LABELS` constants at module level (same mapping as `routers/posts.py`)
+- Replaced old hardcoded Russian headers (`=== Смысловой пост (Threads) ===`) with formatted per-post sections
+
+### New Format
+- `{emoji} Пост #{i} — {platform_label}` header per post
+- `---` separator line under header (`"-" * 30`)
+- If `hook` exists: `🔥 HOOK:` label + hook text
+- If `body` exists: `📝 BODY:` label + body text
+- Fallback: if both `hook` and `body` are null, uses legacy `content` field (backward compatible)
+- Footer appended per-post if provided (query param)
+- Blank line separator between posts
+
+### Verification
+- `python -m ruff check backend/main.py` — no new errors introduced
+- `python -m pytest tests/ -v` — all 24 tests pass
+- URL path unchanged: `/jobs/{job_id}/posts-txt`
+- Auth and error handling preserved exactly
+
+### Key Notes
+- Endpoint now mirrors the formatting pattern from `GET /posts/{id}/download` in `routers/posts.py`
+- `content` field remains the combined display string for backward compatibility with older jobs
+- Emojis come from `_TYPE_EMOJIS` based on `post_type`, NOT extracted from hook text (LLM already puts emoji at start of hook per prompt conventions)
+
+
+## Task: Persistent Post Storage in Worker (2026-05-04)
+
+### Changes Made
+- Added imports: rom datetime import UTC, datetime and rom uuid import uuid4`n- Added SavedPostCollection to imports from models.schemas`n- Added _save_posts_collection() helper in ackend/worker.py:
+  - Reads ideo_title from existing job state
+  - Creates SavedPostCollection with UUID id, username, video_title, posts, ISO timestamp, job_id
+  - Stores in Redis: _redis.hset(f'posts:{username}', collection_id, json.dumps(...)) with NO TTL
+  - Returns collection_id
+- Modified _pipeline_posts():
+  - After post_generator.generate_posts(), calls _save_posts_collection()`n  - Adds post_collection_id=collection_id to final update_job_state()`n- Modified _pipeline_both():
+  - Updated _generate_posts_task() to call _save_posts_collection() and return (posts, collection_id)`n  - Updated syncio.gather() unpack to (posts, collection_id), shorts`n  - Adds post_collection_id=collection_id to final update_job_state()`n
+### Backward Compatibility
+- Existing posts field preserved in job state for current UI
+- _write_posts_to_state() signature unchanged
+- No TTL added to persistent post keys
+
+### Verification
+- python -m ruff check backend/worker.py � clean
+- python -m ruff format backend/worker.py � no changes needed
+- python -m pytest tests/ -v � all 24 tests pass
 

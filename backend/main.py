@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from models.schemas import BatchResponse, CreateBatchRequest, CreateJobRequest, JobResponse, JobStatus
 from routers.auth import router as auth_router
 from routers.oauth import router as oauth_router
+from routers.posts import router as posts_router
 from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
 from worker import celery_app, update_job_state
@@ -34,6 +35,7 @@ app.add_middleware(
 
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
 app.include_router(oauth_router, prefix="/auth", tags=["oauth"])
+app.include_router(posts_router, prefix="/posts", tags=["posts"])
 app.include_router(presets_router, prefix="/presets", tags=["presets"])
 
 app.mount(
@@ -261,6 +263,18 @@ async def get_job(job_id: str, username: str = Depends(get_current_user)):
     )
 
 
+_TYPE_EMOJIS = {
+    "meaningful": "🧵",
+    "trigger": "🔥",
+    "bite": "💥",
+}
+
+_PLATFORM_LABELS = {
+    "Threads": "Threads",
+    "X": "X / Twitter",
+}
+
+
 @app.get("/jobs/{job_id}/posts-txt")
 async def download_posts_txt(job_id: str, footer: str = "", username: str = Depends(get_current_user)):
     owner = redis_client.get(f"job:{job_id}:owner")
@@ -277,22 +291,37 @@ async def download_posts_txt(job_id: str, footer: str = "", username: str = Depe
         raise HTTPException(status_code=404, detail="Посты не найдены")
 
     lines = []
-    for post in posts:
+    for i, post in enumerate(posts, 1):
         post_type = post.get("type", "")
         platform = post.get("platform", "")
+        hook = post.get("hook")
+        body = post.get("body")
         content = post.get("content", "")
-        if post_type == "meaningful":
-            header = "=== Смысловой пост (Threads) ==="
-        elif post_type == "trigger":
-            header = "=== Триггерный пост (X) ==="
-        elif post_type == "bite":
-            header = "=== Байтный пост (X) ==="
-        else:
-            header = f"=== {post_type} ({platform}) ==="
-        lines.append(header)
-        lines.append(content)
+
+        emoji = _TYPE_EMOJIS.get(post_type, "📝")
+        platform_label = _PLATFORM_LABELS.get(platform, platform)
+
+        lines.append(f"{emoji} Пост #{i} — {platform_label}")
+        lines.append("-" * 30)
+
+        if hook:
+            lines.append("🔥 HOOK:")
+            lines.append(hook)
+            lines.append("")
+
+        if body:
+            lines.append("📝 BODY:")
+            lines.append(body)
+            lines.append("")
+
+        if not hook and not body and content:
+            lines.append(content)
+            lines.append("")
+
         if footer:
             lines.append(footer)
+            lines.append("")
+
         lines.append("")
 
     text = "\n".join(lines)

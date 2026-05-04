@@ -600,7 +600,7 @@ Max Concurrent: 5 (Waves 1 & 3)
   - Files: `backend/models/schemas.py`
   - Pre-commit: `uv run ruff check . && uv run ruff format --check .`
 
-- [ ] 6. Posts Router — CRUD, Search, Download API
+- [x] 6. Posts Router — CRUD, Search, Download API
 
   **What to do**:
   - Create `backend/routers/posts.py` following the pattern in `backend/routers/presets.py`
@@ -703,7 +703,7 @@ Max Concurrent: 5 (Waves 1 & 3)
   - Files: `backend/routers/posts.py`, `backend/main.py`
   - Pre-commit: `uv run ruff check . && uv run ruff format --check .`
 
-- [ ] 7. Worker Post Persistence — Save Posts to Redis After Generation
+- [x] 7. Worker Post Persistence — Save Posts to Redis After Generation
 
   **What to do**:
   - In `backend/worker.py`, modify `_pipeline_posts()` and `_pipeline_both()` to save posts persistently after generation
@@ -798,7 +798,7 @@ Max Concurrent: 5 (Waves 1 & 3)
   - Files: `backend/worker.py`
   - Pre-commit: `uv run ruff check . && uv run ruff format --check .`
 
-- [ ] 8. Update Posts-TXT Download Endpoint
+- [x] 8. Update Posts-TXT Download Endpoint
 
   **What to do**:
   - In `backend/main.py`, update the existing `GET /jobs/{job_id}/posts-txt` endpoint to work with the new `PostItem` model that includes `hook` and `body` fields
