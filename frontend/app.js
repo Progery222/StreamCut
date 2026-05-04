@@ -749,8 +749,8 @@ function _renderPosts(posts) {
     const bar = document.createElement("div");
     bar.className = "posts-section-bar";
     bar.innerHTML = `
-      <input type="text" class="section-footer-input" placeholder="Додати текст до всіх постів секції..." maxlength="200" />
-      <button class="btn-sm" onclick="applySectionText('${platform}')">Додати</button>
+      <input type="text" class="section-footer-input" placeholder="Добавить текст ко всем постам секции..." maxlength="200" />
+      <button class="btn-sm" onclick="applySectionText('${platform}')">Добавить</button>
       <span class="section-feedback"></span>
     `;
 
@@ -896,7 +896,7 @@ function showSectionFeedback(platform) {
   if (!section) return;
   const badge = section.querySelector(".section-feedback");
   if (!badge) return;
-  badge.textContent = "Додано!";
+  badge.textContent = "Добавлено!";
   badge.style.opacity = "1";
   setTimeout(() => { badge.style.opacity = "0"; }, 2000);
 }
