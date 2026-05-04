@@ -2,11 +2,11 @@ import asyncio
 import logging
 import math
 from pathlib import Path
-from typing import List
-from openai import AsyncOpenAI
-from models.schemas import TranscriptSegment, WordTimestamp
-from config import settings
+
 import redis as redis_lib
+from config import settings
+from models.schemas import TranscriptSegment, WordTimestamp
+from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
 
@@ -36,18 +36,22 @@ class AudioTranscriber:
             logger.info("Транскрипция: OpenAI Whisper")
 
         # Fallback на OpenAI если Groq rate limit
-        self._has_openai_fallback = (
-            self.provider == "groq" and settings.openai_api_key
-        )
+        self._has_openai_fallback = self.provider == "groq" and settings.openai_api_key
         if self._has_openai_fallback:
             self._fallback_client = AsyncOpenAI(api_key=settings.openai_api_key)
             self._fallback_model = "whisper-1"
 
+        self._transcribe_semaphore = asyncio.Semaphore(3)
+
     async def _get_duration(self, path: Path) -> float:
         proc = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "csv=p=0",
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
             str(path),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -56,19 +60,30 @@ class AudioTranscriber:
         return float(stdout.decode().strip())
 
     async def _extract_audio_chunk(
-        self, video_path: Path, output_path: Path,
-        start: float, duration: float,
+        self,
+        video_path: Path,
+        output_path: Path,
+        start: float,
+        duration: float,
     ) -> Path:
         cmd = [
-            "ffmpeg", "-y",
-            "-ss", str(start),
-            "-i", str(video_path),
-            "-t", str(duration),
+            "ffmpeg",
+            "-y",
+            "-ss",
+            str(start),
+            "-i",
+            str(video_path),
+            "-t",
+            str(duration),
             "-vn",
-            "-ar", "16000",
-            "-ac", "1",
-            "-c:a", "libmp3lame",
-            "-b:a", "64k",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "64k",
             str(output_path),
         ]
         proc = await asyncio.create_subprocess_exec(
@@ -87,7 +102,8 @@ class AudioTranscriber:
         for attempt in range(3):
             with open(chunk_path, "rb") as f:
                 kwargs = {
-                    "model": self.model_name, "file": f,
+                    "model": self.model_name,
+                    "file": f,
                     "response_format": "verbose_json",
                     "timestamp_granularities": ["segment", "word"],
                 }
@@ -98,17 +114,18 @@ class AudioTranscriber:
                 except Exception as e:
                     if "429" in str(e) or "rate" in str(e).lower():
                         wait = 15 * (attempt + 1)
-                        logger.warning(f"Rate limit ({self.provider}), retry {attempt+1}/3 через {wait}с")
+                        logger.warning(f"Rate limit ({self.provider}), retry {attempt + 1}/3 через {wait}с")
                         await asyncio.sleep(wait)
                     else:
                         raise
 
         # Fallback на OpenAI
         if self._has_openai_fallback:
-            logger.warning(f"Groq rate limit исчерпан, fallback на OpenAI Whisper")
+            logger.warning("Groq rate limit исчерпан, fallback на OpenAI Whisper")
             with open(chunk_path, "rb") as f:
                 kwargs = {
-                    "model": self._fallback_model, "file": f,
+                    "model": self._fallback_model,
+                    "file": f,
                     "response_format": "verbose_json",
                     "timestamp_granularities": ["segment", "word"],
                 }
@@ -136,95 +153,152 @@ class AudioTranscriber:
         self,
         video_path: Path,
         language: str = "auto",
-    ) -> List[TranscriptSegment]:
+    ) -> list[TranscriptSegment]:
         await self._acquire_lock(str(video_path.stem))
         try:
             return await self._transcribe_inner(video_path, language)
         finally:
             self._release_lock()
 
+    async def _transcribe_chunk(
+        self,
+        chunk_path: Path,
+        chunk_index: int,
+        chunk_start: float,
+        num_chunks: int,
+        lang: str | None,
+    ) -> tuple[list[TranscriptSegment], str | None]:
+        """Транскрибирует один чанк и возвращает сегменты + определённый язык (если lang=None)."""
+        async with self._transcribe_semaphore:
+            logger.info(f"Чанк {chunk_index + 1}/{num_chunks} отправлен (параллельно)")
+            response = await self._call_whisper(chunk_path, lang)
+            logger.info(f"Чанк {chunk_index + 1}/{num_chunks} завершён")
+
+        detected_lang = None
+        if lang is None and hasattr(response, "language"):
+            detected = response.language
+            # Whisper возвращает полное название, API требует ISO-639-1
+            lang_map = {
+                "english": "en",
+                "russian": "ru",
+                "spanish": "es",
+                "french": "fr",
+                "german": "de",
+                "italian": "it",
+                "portuguese": "pt",
+                "chinese": "zh",
+                "japanese": "ja",
+                "korean": "ko",
+                "arabic": "ar",
+                "hindi": "hi",
+                "turkish": "tr",
+                "polish": "pl",
+                "ukrainian": "uk",
+            }
+            detected_lang = lang_map.get(detected, detected if len(detected) <= 3 else None)
+            logger.info(f"Определён язык: {detected} -> {detected_lang}")
+
+        def _get(obj, key):
+            return obj[key] if isinstance(obj, dict) else getattr(obj, key, None)
+
+        raw_words = []
+        if hasattr(response, "words") and response.words:
+            for w in response.words:
+                raw_words.append(
+                    WordTimestamp(
+                        word=_get(w, "word").strip(),
+                        start=round(_get(w, "start") + chunk_start, 2),
+                        end=round(_get(w, "end") + chunk_start, 2),
+                    )
+                )
+
+        segments: list[TranscriptSegment] = []
+        for seg in response.segments:
+            seg_start = round(_get(seg, "start") + chunk_start, 2)
+            seg_end = round(_get(seg, "end") + chunk_start, 2)
+            seg_words = [w for w in raw_words if w.start >= seg_start - 0.05 and w.end <= seg_end + 0.05] or None
+            seg_text = _get(seg, "text") or ""
+            seg_nsp = _get(seg, "no_speech_prob")
+            segments.append(
+                TranscriptSegment(
+                    start=seg_start,
+                    end=seg_end,
+                    text=seg_text.strip(),
+                    words=seg_words,
+                    no_speech_prob=seg_nsp,
+                )
+            )
+
+        return segments, detected_lang
+
     async def _transcribe_inner(
         self,
         video_path: Path,
         language: str = "auto",
-    ) -> List[TranscriptSegment]:
+    ) -> list[TranscriptSegment]:
         total_duration = await self._get_duration(video_path)
         num_chunks = math.ceil(total_duration / CHUNK_DURATION_SEC)
 
+        if num_chunks == 0:
+            return []
+
         logger.info(f"Транскрипция через OpenAI API: {total_duration:.0f}с, {num_chunks} чанков")
 
-        all_segments = []
+        all_segments: list[TranscriptSegment] = []
         lang = None if language == "auto" else language
+        chunk_paths: list[tuple[Path, float, float]] = []
 
-        for i in range(num_chunks):
-            chunk_start = i * CHUNK_DURATION_SEC
-            chunk_dur = min(CHUNK_DURATION_SEC, total_duration - chunk_start)
+        try:
+            # Phase 1 — Extract all chunks
+            for i in range(num_chunks):
+                chunk_start = i * CHUNK_DURATION_SEC
+                chunk_dur = min(CHUNK_DURATION_SEC, total_duration - chunk_start)
+                chunk_path = video_path.parent / f"{video_path.stem}_chunk_{i}.mp3"
+                await self._extract_audio_chunk(video_path, chunk_path, chunk_start, chunk_dur)
+                chunk_paths.append((chunk_path, chunk_start, chunk_dur))
+                logger.info(f"Чанк {i + 1}/{num_chunks} извлечён: {chunk_start:.0f}s-{chunk_start + chunk_dur:.0f}s")
 
-            chunk_path = video_path.parent / f"{video_path.stem}_chunk_{i}.mp3"
-
-            try:
-                await self._extract_audio_chunk(
-                    video_path, chunk_path, chunk_start, chunk_dur,
+            # Phase 2 — Detect language if needed
+            start_idx = 0
+            if lang is None:
+                logger.info("Определение языка по первому чанку...")
+                first_segments, detected_lang = await self._transcribe_chunk(
+                    chunk_paths[0][0], 0, chunk_paths[0][1], num_chunks, lang
                 )
+                lang = detected_lang
+                all_segments.extend(first_segments)
+                start_idx = 1
 
-                logger.info(f"Чанк {i+1}/{num_chunks}: {chunk_start:.0f}s-{chunk_start+chunk_dur:.0f}s")
+            # Phase 3 — Transcribe remaining chunks in parallel
+            if start_idx < num_chunks:
+                tasks = []
+                for i in range(start_idx, num_chunks):
+                    chunk_path, chunk_start, _ = chunk_paths[i]
+                    tasks.append(self._transcribe_chunk(chunk_path, i, chunk_start, num_chunks, lang))
 
-                response = await self._call_whisper(chunk_path, lang)
+                results = await asyncio.gather(*tasks, return_exceptions=True)
 
-                if lang is None and hasattr(response, "language"):
-                    detected = response.language
-                    # Whisper возвращает полное название, API требует ISO-639-1
-                    lang_map = {
-                        "english": "en", "russian": "ru", "spanish": "es",
-                        "french": "fr", "german": "de", "italian": "it",
-                        "portuguese": "pt", "chinese": "zh", "japanese": "ja",
-                        "korean": "ko", "arabic": "ar", "hindi": "hi",
-                        "turkish": "tr", "polish": "pl", "ukrainian": "uk",
-                    }
-                    lang = lang_map.get(detected, detected if len(detected) <= 3 else None)
-                    logger.info(f"Определён язык: {detected} -> {lang}")
+                for result in results:
+                    if isinstance(result, Exception):
+                        logger.warning(f"Ошибка транскрипции чанка: {result}")
+                    else:
+                        segments, _ = result
+                        all_segments.extend(segments)
 
-                def _get(obj, key):
-                    return obj[key] if isinstance(obj, dict) else getattr(obj, key, None)
+            # Phase 4 — Sort segments by start time
+            all_segments.sort(key=lambda s: s.start)
 
-                raw_words = []
-                if hasattr(response, "words") and response.words:
-                    for w in response.words:
-                        raw_words.append(WordTimestamp(
-                            word=_get(w, "word").strip(),
-                            start=round(_get(w, "start") + chunk_start, 2),
-                            end=round(_get(w, "end") + chunk_start, 2),
-                        ))
-
-                for seg in response.segments:
-                    seg_start = round(_get(seg, "start") + chunk_start, 2)
-                    seg_end = round(_get(seg, "end") + chunk_start, 2)
-                    seg_words = [
-                        w for w in raw_words
-                        if w.start >= seg_start - 0.05 and w.end <= seg_end + 0.05
-                    ] or None
-                    seg_text = _get(seg, "text") or ""
-                    seg_nsp = _get(seg, "no_speech_prob")
-                    all_segments.append(
-                        TranscriptSegment(
-                            start=seg_start,
-                            end=seg_end,
-                            text=seg_text.strip(),
-                            words=seg_words,
-                            no_speech_prob=seg_nsp,
-                        )
-                    )
-
-            finally:
+        finally:
+            for chunk_path, _, _ in chunk_paths:
                 chunk_path.unlink(missing_ok=True)
 
         logger.info(f"Транскрипция завершена: {len(all_segments)} сегментов")
         return all_segments
 
-    def segments_to_text(self, segments: List[TranscriptSegment]) -> str:
+    def segments_to_text(self, segments: list[TranscriptSegment]) -> str:
         return " ".join(s.text for s in segments)
 
-    def segments_to_srt(self, segments: List[TranscriptSegment], output_path: Path) -> Path:
+    def segments_to_srt(self, segments: list[TranscriptSegment], output_path: Path) -> Path:
         def format_time(seconds: float) -> str:
             h = int(seconds // 3600)
             m = int((seconds % 3600) // 60)
