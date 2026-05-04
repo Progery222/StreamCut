@@ -721,30 +721,6 @@ body {
   gap: 1rem;
 }
 
-.posts-section-title {
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 0.25rem;
-}
-
-.posts-section-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 7px;
-  background: var(--accent);
-  color: white;
-  font-size: 0.75rem;
-  font-weight: 700;
-  border-radius: 11px;
-}
-
 .posts-tile-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -1165,25 +1141,6 @@ body {
   margin-bottom: 2rem;
 }
 
-.posts-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.75rem;
-}
-
-.posts-section-title {
-  font-size: 1.05rem;
-  font-weight: 600;
-  text-transform: capitalize;
-  color: var(--text);
-}
-
-.posts-section-count {
-  font-size: 0.8rem;
-  color: white;
-}
-
 .posts-section-bar {
   display: flex;
   align-items: center;
@@ -1209,6 +1166,62 @@ body {
 
 .posts-section-bar input::placeholder {
   color: #64748b;
+}
+
+.posts-tab-bar {
+  display: flex;
+  gap: 0;
+  margin-bottom: 1rem;
+  border-bottom: 2px solid var(--card-bg);
+}
+
+.posts-tab {
+  padding: 10px 20px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  transition: color 0.2s, border-color 0.2s;
+}
+
+.posts-tab:hover {
+  color: var(--text);
+}
+
+.posts-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.posts-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  background: var(--accent);
+  color: white;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border-radius: 11px;
+  margin-left: 6px;
+}
+
+.posts-tab.active .posts-tab-count {
+  background: var(--accent);
+}
+
+.posts-section {
+  display: none;
+}
+
+.posts-section.active {
+  display: block;
 }
 
 .posts-section-bar .btn-sm {

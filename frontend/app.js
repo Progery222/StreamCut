@@ -9,6 +9,11 @@ let batchPollingInterval = null;
 let currentOutputMode = "shorts";
 let postsRendered = false;
 
+const _PLATFORM_META = {
+  threads: { label: "Threads 🧵", order: 0 },
+  x: { label: "X ✖", order: 1 },
+};
+
 // === Auth ===
 
 function getToken() {
@@ -734,17 +739,32 @@ function _renderPosts(posts) {
     groups[platform].push({ post, index: i });
   });
 
-  Object.entries(groups).forEach(([platform, items]) => {
-    const section = document.createElement("div");
-    section.className = "posts-section";
-    section.dataset.platform = platform;
+  const platforms = Object.keys(groups).sort(
+    (a, b) => (_PLATFORM_META[a]?.order ?? 99) - (_PLATFORM_META[b]?.order ?? 99)
+  );
 
-    const header = document.createElement("div");
-    header.className = "posts-section-header";
-    header.innerHTML = `
-      <h3 class="posts-section-title">${escapeHtml(platform)}</h3>
-      <span class="posts-section-count">${items.length} пост${items.length > 1 ? (items.length < 5 ? "а" : "ов") : ""}</span>
-    `;
+  // Tab bar
+  const tabBar = document.createElement("div");
+  tabBar.className = "posts-tab-bar";
+
+  platforms.forEach((platform, idx) => {
+    const items = groups[platform];
+    const btn = document.createElement("button");
+    btn.className = "posts-tab" + (idx === 0 ? " active" : "");
+    btn.dataset.platform = platform;
+    btn.onclick = () => switchPlatformTab(platform);
+    btn.innerHTML = `${escapeHtml(_PLATFORM_META[platform]?.label || platform)} <span class="posts-tab-count">${items.length}</span>`;
+    tabBar.appendChild(btn);
+  });
+
+  grid.appendChild(tabBar);
+
+  // Sections
+  platforms.forEach((platform, idx) => {
+    const items = groups[platform];
+    const section = document.createElement("div");
+    section.className = "posts-section" + (idx === 0 ? " active" : "");
+    section.dataset.platform = platform;
 
     const bar = document.createElement("div");
     bar.className = "posts-section-bar";
@@ -788,7 +808,6 @@ function _renderPosts(posts) {
       sectionGrid.appendChild(card);
     });
 
-    section.appendChild(header);
     section.appendChild(bar);
     section.appendChild(sectionGrid);
     grid.appendChild(section);
@@ -802,6 +821,15 @@ function _renderPosts(posts) {
     if (p._originalBody === undefined && p.body !== undefined) {
       p._originalBody = p.body;
     }
+  });
+}
+
+function switchPlatformTab(platform) {
+  document.querySelectorAll(".posts-tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.platform === platform);
+  });
+  document.querySelectorAll(".posts-section").forEach((section) => {
+    section.classList.toggle("active", section.dataset.platform === platform);
   });
 }
 
