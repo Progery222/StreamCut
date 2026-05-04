@@ -45,7 +45,7 @@
 
 ### Prompt Additions
 - Added emoji instruction: "Start the hook with an emoji that matches the topic/mood (e.g., 🔥 for exciting, 💡 for insights, 🎯 for targeted). The emoji should be the first character of the hook field."
-- Added explicit hook/body JSON field instruction: "Return hook and body as separate fields in the JSON response: {\"hook\": \"...\", \"body\": \"...\"}"
+- Added explicit hook/body JSON field instruction: "Return hook and body as separate fields in the JSON response: {"hook": "...", "body": "..."}"
 
 ### Verification
 - `_generate_posts_from_chunk()` already correctly parses `hook` and `body` from LLM response via `_format_post()` helper
@@ -163,21 +163,123 @@
 ## Task: Persistent Post Storage in Worker (2026-05-04)
 
 ### Changes Made
-- Added imports: rom datetime import UTC, datetime and rom uuid import uuid4`n- Added SavedPostCollection to imports from models.schemas`n- Added _save_posts_collection() helper in ackend/worker.py:
-  - Reads ideo_title from existing job state
+- Added imports: from datetime import UTC, datetime and from uuid import uuid4
+- Added SavedPostCollection to imports from models.schemas
+- Added _save_posts_collection() helper in backend/worker.py:
+  - Reads video_title from existing job state
   - Creates SavedPostCollection with UUID id, username, video_title, posts, ISO timestamp, job_id
   - Stores in Redis: _redis.hset(f'posts:{username}', collection_id, json.dumps(...)) with NO TTL
   - Returns collection_id
 - Modified _pipeline_posts():
-  - After post_generator.generate_posts(), calls _save_posts_collection()`n  - Adds post_collection_id=collection_id to final update_job_state()`n- Modified _pipeline_both():
-  - Updated _generate_posts_task() to call _save_posts_collection() and return (posts, collection_id)`n  - Updated syncio.gather() unpack to (posts, collection_id), shorts`n  - Adds post_collection_id=collection_id to final update_job_state()`n
+  - After post_generator.generate_posts(), calls _save_posts_collection()
+  - Adds post_collection_id=collection_id to final update_job_state()
+- Modified _pipeline_both():
+  - Updated _generate_posts_task() to call _save_posts_collection() and return (posts, collection_id)
+  - Updated asyncio.gather() unpack to (posts, collection_id), shorts
+  - Adds post_collection_id=collection_id to final update_job_state()
+
 ### Backward Compatibility
 - Existing posts field preserved in job state for current UI
 - _write_posts_to_state() signature unchanged
 - No TTL added to persistent post keys
 
 ### Verification
-- python -m ruff check backend/worker.py � clean
-- python -m ruff format backend/worker.py � no changes needed
-- python -m pytest tests/ -v � all 24 tests pass
+- python -m ruff check backend/worker.py — clean
+- python -m ruff format backend/worker.py — no changes needed
+- python -m pytest tests/ -v — all 24 tests pass
 
+
+## Task: Posts UI Tile Grid with Platform Sections (2026-05-04)
+
+### Changes Made
+- `frontend/style.css`:
+  - Changed `.posts-grid` to flex column layout with `gap: 2rem` for section separation
+  - Added `.posts-section` flex container with gap
+  - Added `.posts-section-title` styling: `font-size: 1.1rem`, `font-weight: 700`, with count badge
+  - Added `.posts-section-count` badge: accent background, white text, rounded pill
+  - Added `.posts-tile-grid`: `grid-template-columns: repeat(auto-fill, minmax(300px, 1fr))`
+  - Enhanced `.post-card`: added `box-shadow`, `border-radius: var(--radius-xs)` (8px), hover lift with shadow deepening, `display: flex; flex-direction: column`
+  - Added `.post-hook`: `font-weight: 700`, `font-size: 1rem` for bold hooks
+  - Added `.post-body`: `font-size: 0.9rem`, `color: var(--text-dim)` for body text
+  - Added responsive media queries: 260px min on tablet, 1fr on mobile
+  - Preserved glassmorphism design language (backdrop-filter, rgba backgrounds)
+
+- `frontend/app.js`:
+  - Rewrote `_renderPosts()` to split posts by platform: `threads`, `x`, `other`
+  - Created `orderedPosts = [...threads, ...xPosts, ...other]` to maintain index alignment with `window._lastPosts`
+  - Added `createSection()` helper that renders a section with title, optional icon, and tile grid
+  - Threads section renders first with title "Threads" and 🧵 emoji + count badge
+  - X section renders second with title "X (Twitter)" + count badge
+  - Other platforms fall into "Другие" section
+  - Post cards display `post.hook` in bold if available, with `post.body` below in dimmer text
+  - Fallback to `post.content` if no hook field
+  - Copy button uses `globalIndex` mapped to `orderedPosts` array — `copyPostText()` works correctly
+  - Preserved `applyFooter()` functionality (operates on `window._lastPosts` which is now ordered)
+  - Preserved `#posts-footer-bar` HTML structure
+
+### Verification
+- Playwright screenshot confirms:
+  - Threads section appears first with 4 posts in 2-column tile grid
+  - X (Twitter) section appears second with 4 posts in 2-column tile grid
+  - Section titles have count badges (purple accent background)
+  - Post cards have glassmorphism styling with hover lift effect
+  - Hooks displayed in bold, body in dimmer text
+  - Copy buttons visible on all cards
+  - `.app` max-width of 800px constrains to ~2 columns; wider containers would show 3-4
+- Video tab layout untouched (verified by not modifying `.shorts-grid` or related styles)
+- No dark mode or theme changes introduced
+
+### Key Notes
+- `window._lastPosts` is now reordered to match display order (threads → x → other) so that `copyPostText(index)` indices align correctly
+- `applyFooter()` calls `_renderPosts(window._lastPosts)` which uses the ordered array, maintaining consistency
+- Responsive: `@media (max-width: 600px)` collapses to single column
+- Test file `test-posts.html` was created for Playwright verification and then cleaned up
+
+
+## Task: Per-Section Text Append UI (2026-05-04)
+
+### Changes Made
+- `frontend/index.html`:
+  - Removed global `#posts-footer-bar` from `#tab-posts`
+
+- `frontend/app.js`:
+  - Rewrote `_renderPosts()` to group posts by `platform` field dynamically
+  - Each platform gets its own `.posts-section` with header, section bar, and post grid
+  - Section header shows platform name (capitalized) and post count with proper Russian pluralization
+  - Section bar contains: `<input placeholder="Додати текст до всіх постів секції...">` + `<button>Додати</button>` + `<span class="section-feedback">`
+  - Replaced `applyFooter()` with `applySectionText(platform, text)`:
+    - Reads input from the specific section if `text` not provided
+    - Resets posts in target section to `_originalContent` before appending new text
+    - Updates DOM inline (textContent + char count) without full re-render
+  - Added `showSectionFeedback(platform)` — shows "Додано!" badge with 2s fade-out
+  - Updated `copyPostText(index)` to find button via `.post-card[data-index]` instead of global NodeList index
+  - Updated `resetUI()` to remove `.posts-section` elements
+  - Updated `downloadPostsTxt()` to remove dependency on removed `#result-footer` input
+
+- `frontend/style.css`:
+  - Added `.posts-section` with `margin-bottom: 2rem`
+  - Added `.posts-section-header` flex layout with title + count
+  - Added `.posts-section-bar` with exact task-specified glassmorphism:
+    - `backdrop-filter: blur(10px)`
+    - `background: rgba(255, 255, 255, 0.8)`
+    - `border-radius: 12px`
+  - Input uses dark text `#0f0f23` for contrast on light bar
+  - Button inside bar uses solid `var(--accent)` background for visibility
+  - Added `.section-feedback` with `color: var(--success)`, opacity transition
+
+### Verification
+- Playwright interaction test:
+  - Injected 4 test posts (2 threads, 2 x) via `_renderPosts()`
+  - Confirmed 2 sections created with correct post counts
+  - Typed "Follow me!" into threads section input, clicked "Додати"
+  - Verified threads posts appended with `\n\nFollow me!`
+  - Verified x posts remained unchanged
+  - Verified badge "Додано!" appeared with `opacity: 1`
+  - Verified char counters updated (18 → 30, 21 → 33 for threads; 12, 15 unchanged for x)
+
+### Key Notes
+- Per-section scope: text appending affects only posts within the same platform section
+- `_originalContent` is preserved per-post; `applySectionText` resets to original before appending
+- `data-index` attribute on post cards ensures `copyPostText()` works correctly across sections
+- Ukrainian UI strings used per task requirements ("Додати", "Додано!", "Додати текст до всіх постів секції...")
+- Light section bar (`rgba(255,255,255,0.8)`) creates intentional contrast against dark theme

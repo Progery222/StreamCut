@@ -870,7 +870,7 @@ Max Concurrent: 5 (Waves 1 & 3)
 
 - Pre-commit: `uv run ruff check . && uv run ruff format --check .`
 
-- [ ] 9. Post Tile Layout + Platform Section Split (CSS + JS)
+- [x] 9. Post Tile Layout + Platform Section Split (CSS + JS)
 
   **What to do**:
   - In `frontend/style.css`, change `.posts-grid` from single column to multi-column tile grid:
@@ -969,7 +969,7 @@ Max Concurrent: 5 (Waves 1 & 3)
   - Files: `frontend/style.css`, `frontend/app.js`
   - Pre-commit: Manual verification (no pre-commit lint for frontend)
 
-- [ ] 10. Hook Emoji + Bold Display Styling
+- [x] 10. Hook Emoji + Bold Display Styling
 
   **What to do**:
   - In `frontend/style.css`, add `.post-hook` class for hook text styling:
@@ -1061,7 +1061,7 @@ Max Concurrent: 5 (Waves 1 & 3)
   - Files: `frontend/style.css`, `frontend/app.js`
   - Pre-commit: Manual verification
 
-- [ ] 11. Redesigned "Add Row" UI Per Section
+- [x] 11. Redesigned "Add Row" UI Per Section
 
   **What to do**:
   - In `frontend/index.html`, replace the single `#posts-footer-bar` with per-section input bars:

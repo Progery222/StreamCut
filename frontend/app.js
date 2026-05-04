@@ -726,69 +726,168 @@ function showResults(data) {
 function _renderPosts(posts) {
   const grid = document.getElementById("posts-grid");
   grid.innerHTML = "";
+
+  const groups = {};
   posts.forEach((post, i) => {
-    const card = document.createElement("div");
-    card.className = "post-card";
-    card.style.animationDelay = `${i * 0.05}s`;
-    const typeLabel = {
-      meaningful: "Осмысленный",
-      trigger: "Триггер",
-      bite: "Байт",
-    }[post.type] || post.type;
-    card.innerHTML = `
-      <div class="post-type">${escapeHtml(typeLabel)}</div>
-      <div class="post-content">${escapeHtml(post.content)}</div>
-      <div class="post-meta">
-        <span class="post-platform">${escapeHtml(post.platform || "text")}</span>
-        <span class="post-chars">${post.char_count || post.content.length} симв.</span>
-      </div>
-      <div class="post-actions">
-        <button class="btn-sm" onclick="copyPostText(${i})">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          Копировать
-        </button>
-      </div>`;
-    grid.appendChild(card);
+    const platform = post.platform || "text";
+    if (!groups[platform]) groups[platform] = [];
+    groups[platform].push({ post, index: i });
   });
+
+  Object.entries(groups).forEach(([platform, items]) => {
+    const section = document.createElement("div");
+    section.className = "posts-section";
+    section.dataset.platform = platform;
+
+    const header = document.createElement("div");
+    header.className = "posts-section-header";
+    header.innerHTML = `
+      <h3 class="posts-section-title">${escapeHtml(platform)}</h3>
+      <span class="posts-section-count">${items.length} пост${items.length > 1 ? (items.length < 5 ? "а" : "ов") : ""}</span>
+    `;
+
+    const bar = document.createElement("div");
+    bar.className = "posts-section-bar";
+    bar.innerHTML = `
+      <input type="text" class="section-footer-input" placeholder="Додати текст до всіх постів секції..." maxlength="200" />
+      <button class="btn-sm" onclick="applySectionText('${platform}')">Додати</button>
+      <span class="section-feedback"></span>
+    `;
+
+    const sectionGrid = document.createElement("div");
+    sectionGrid.className = "posts-tile-grid";
+
+    items.forEach(({ post, index }) => {
+      const card = document.createElement("div");
+      card.className = "post-card";
+      card.style.animationDelay = `${index * 0.05}s`;
+      card.dataset.index = index;
+      const typeLabel = {
+        meaningful: "Осмысленный",
+        trigger: "Триггер",
+        bite: "Байт",
+      }[post.type] || post.type;
+      const hasHook = !!post.hook;
+      const contentHtml = hasHook
+        ? `<div class="post-hook">${escapeHtml(post.hook)}</div><div class="post-body">${escapeHtml(post.body || "")}</div>`
+        : `<div class="post-content">${escapeHtml(post.content)}</div>`;
+      const charCount = post.char_count || (hasHook ? (post.hook.length + (post.body || "").length) : post.content.length);
+      card.innerHTML = `
+        <div class="post-type">${escapeHtml(typeLabel)}</div>
+        ${contentHtml}
+        <div class="post-meta">
+          <span class="post-platform">${escapeHtml(post.platform || "text")}</span>
+          <span class="post-chars">${charCount} симв.</span>
+        </div>
+        <div class="post-actions">
+          <button class="btn-sm" onclick="copyPostText(${index})">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            Копировать
+          </button>
+        </div>`;
+      sectionGrid.appendChild(card);
+    });
+
+    section.appendChild(header);
+    section.appendChild(bar);
+    section.appendChild(sectionGrid);
+    grid.appendChild(section);
+  });
+
   window._lastPosts = posts;
   posts.forEach(p => {
-    if (p._originalContent === undefined) p._originalContent = p.content;
+    if (p._originalContent === undefined) {
+      p._originalContent = p.hook ? `${p.hook}\n\n${p.body || ""}` : p.content;
+    }
   });
-  const footerBar = document.getElementById("posts-footer-bar");
-  if (footerBar) footerBar.style.display = "flex";
 }
 
 function copyPostText(index) {
   const posts = window._lastPosts;
   if (!posts || !posts[index]) return;
-  navigator.clipboard.writeText(posts[index].content).then(() => {
-    const btn = document.querySelectorAll(".post-actions .btn-sm")[index];
+  const post = posts[index];
+  const text = post.hook ? `${post.hook}\n\n${post.body || ""}` : post.content;
+
+  function markCopied() {
+    const card = document.querySelector(`.post-card[data-index="${index}"]`);
+    if (!card) return;
+    const btn = card.querySelector(".post-actions .btn-sm");
     if (btn) {
       const original = btn.innerHTML;
       btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Скопировано`;
       setTimeout(() => { btn.innerHTML = original; }, 1500);
     }
-  });
+  }
+
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(markCopied).catch(() => fallbackCopy(text, markCopied));
+  } else {
+    fallbackCopy(text, markCopied);
+  }
 }
 
-function applyFooter() {
-  const footer = document.getElementById("result-footer").value.trim();
+function fallbackCopy(text, onDone) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    document.execCommand("copy");
+    onDone();
+  } catch (e) {
+    console.error("Copy failed:", e);
+  }
+  document.body.removeChild(ta);
+}
+
+function applySectionText(platform, text) {
   if (!window._lastPosts) return;
+
+  if (text === undefined) {
+    const section = document.querySelector(`.posts-section[data-platform="${platform}"]`);
+    if (!section) return;
+    text = section.querySelector(".section-footer-input")?.value.trim();
+  }
+
+  if (!text) return;
+
   window._lastPosts.forEach((post) => {
-    post.content = (post._originalContent !== undefined ? post._originalContent : post.content);
-    if (footer) {
-      post.content += "\n\n" + footer;
+    if ((post.platform || "text") === platform) {
+      if (post._originalContent === undefined) post._originalContent = post.content;
+      post.content = post._originalContent + "\n\n" + text;
     }
   });
-  _renderPosts(window._lastPosts);
+
+  const section = document.querySelector(`.posts-section[data-platform="${platform}"]`);
+  if (section) {
+    section.querySelectorAll(".post-card").forEach((card) => {
+      const idx = parseInt(card.dataset.index);
+      const post = window._lastPosts[idx];
+      if (!post) return;
+      card.querySelector(".post-content").textContent = post.content;
+      card.querySelector(".post-chars").textContent = `${post.content.length} симв.`;
+    });
+  }
+
+  showSectionFeedback(platform);
+}
+
+function showSectionFeedback(platform) {
+  const section = document.querySelector(`.posts-section[data-platform="${platform}"]`);
+  if (!section) return;
+  const badge = section.querySelector(".section-feedback");
+  if (!badge) return;
+  badge.textContent = "Додано!";
+  badge.style.opacity = "1";
+  setTimeout(() => { badge.style.opacity = "0"; }, 2000);
 }
 
 async function downloadPostsTxt(jobId) {
   try {
-    const footer = document.getElementById("result-footer")?.value.trim() || "";
-    let fetchUrl = `${API_BASE}/jobs/${jobId}/posts-txt`;
-    if (footer) fetchUrl += `?footer=${encodeURIComponent(footer)}`;
-    const res = await fetch(fetchUrl, { headers: authHeaders() });
+    const res = await fetch(`${API_BASE}/jobs/${jobId}/posts-txt`, { headers: authHeaders() });
     if (!res.ok) throw new Error("Ошибка скачивания");
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -832,11 +931,7 @@ function resetUI() {
   document.getElementById("batch-jobs-list").innerHTML = "";
   document.getElementById("shorts-grid").innerHTML = "";
   document.getElementById("posts-grid").innerHTML = "";
-  const footerBar = document.getElementById("posts-footer-bar");
-  if (footerBar) {
-    footerBar.style.display = "none";
-    document.getElementById("result-footer").value = "";
-  }
+  document.querySelectorAll(".posts-section").forEach((s) => s.remove());
   document.querySelectorAll(".tab-btn").forEach((btn) => btn.classList.remove("hidden", "active"));
   document.querySelector('.tab-btn[data-tab="video"]').classList.add("active");
   document.getElementById("tab-video").style.display = "block";
@@ -923,7 +1018,7 @@ function applySettings(s) {
   document.getElementById("footage-layout").value = s.footage_layout || "none";
   document.getElementById("footage-category").value = s.footage_category || "";
   document.getElementById("caption-position").value = s.caption_position || "auto";
-  document.getElementById("add-watermark").checked = s.add_watermark !== false;
+  document.getElementById("add-watermark").checked = s.add_watermark === true;
   if (s.output_mode) {
     const radio = document.querySelector(`input[name="output-mode"][value="${s.output_mode}"]`);
     if (radio) radio.checked = true;
