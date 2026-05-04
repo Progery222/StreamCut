@@ -272,12 +272,23 @@
           Посты
           <span class="tab-badge" id="posts-badge" style="display:none"></span>
         </button>
+        <button class="tab-btn" data-tab="history" onclick="switchResultTab('history')">
+          История
+        </button>
       </div>
       <div class="tab-content" id="tab-video" style="display:block">
         <div class="shorts-grid" id="shorts-grid"></div>
       </div>
       <div class="tab-content" id="tab-posts" style="display:none">
         <div class="posts-grid" id="posts-grid"></div>
+      </div>
+      <div class="tab-content" id="tab-history" style="display:none">
+        <div class="history-search-wrap">
+          <input type="text" id="history-search" class="history-search" placeholder="Поиск по названию видео..." oninput="onHistorySearch(this.value)" />
+          <button class="btn-sm" onclick="loadPostHistory()">Обновить</button>
+        </div>
+        <div class="history-list" id="history-list"></div>
+        <div class="collection-detail" id="collection-detail" style="display:none"></div>
       </div>
     </section>
 

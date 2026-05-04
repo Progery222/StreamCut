@@ -905,6 +905,155 @@ function switchResultTab(tab) {
   });
   document.getElementById("tab-video").style.display = tab === "video" ? "block" : "none";
   document.getElementById("tab-posts").style.display = tab === "posts" ? "block" : "none";
+  document.getElementById("tab-history").style.display = tab === "history" ? "block" : "none";
+
+  if (tab === "history") {
+    document.getElementById("results-section").style.display = "block";
+    document.getElementById("results-title").textContent = "История коллекций";
+    document.getElementById("collection-detail").style.display = "none";
+    document.getElementById("history-list").style.display = "block";
+    loadPostHistory();
+  }
+}
+
+let historySearchTimeout = null;
+
+async function loadPostHistory(search) {
+  try {
+    const url = new URL(`${API_BASE}/posts`, window.location.origin);
+    if (search) url.searchParams.set("search", search);
+    url.searchParams.set("limit", "50");
+    const res = await fetch(url.pathname + url.search, { headers: authHeaders() });
+    if (!res.ok) return;
+    const collections = await res.json();
+    renderCollections(collections);
+  } catch (e) {
+    console.error("loadPostHistory error:", e);
+  }
+}
+
+function renderCollections(collections) {
+  const list = document.getElementById("history-list");
+  if (!collections || collections.length === 0) {
+    list.innerHTML = `<div class="history-empty">Нет сохраненных коллекций</div>`;
+    return;
+  }
+  list.innerHTML = collections.map((c) => {
+    const date = c.created_at ? new Date(c.created_at).toLocaleDateString("ru-RU") : "";
+    const platforms = (c.platforms || []).map((p) => `<span class="collection-platform">${escapeHtml(p)}</span>`).join("");
+    return `
+      <div class="collection-card" onclick="loadCollectionDetail('${c.id}')">
+        <div class="collection-title">${escapeHtml(c.video_title || "Без названия")}</div>
+        <div class="collection-meta">
+          <span>${date}</span>
+          <span class="collection-count">${c.post_count} пост${c.post_count > 1 ? (c.post_count < 5 ? "а" : "ов") : ""}</span>
+          ${platforms}
+        </div>
+        <div class="collection-actions" onclick="event.stopPropagation()">
+          <button class="btn-sm" onclick="downloadCollection('${c.id}')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Скачать
+          </button>
+          <button class="btn-sm btn-danger" onclick="deleteCollection('${c.id}')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            Удалить
+          </button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function loadCollectionDetail(id) {
+  try {
+    const res = await fetch(`${API_BASE}/posts/${id}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error("Ошибка загрузки");
+    const data = await res.json();
+
+    const detail = document.getElementById("collection-detail");
+    const list = document.getElementById("history-list");
+    list.style.display = "none";
+    detail.style.display = "block";
+
+    const date = data.created_at ? new Date(data.created_at).toLocaleDateString("ru-RU") : "";
+    const postsHtml = (data.posts || []).map((post, i) => {
+      const typeLabel = { meaningful: "Осмысленный", trigger: "Триггер", bite: "Байт" }[post.type] || post.type;
+      const contentHtml = post.hook
+        ? `<div class="post-hook">${escapeHtml(post.hook)}</div><div class="post-body">${escapeHtml(post.body || "")}</div>`
+        : `<div class="post-content">${escapeHtml(post.content)}</div>`;
+      return `
+        <div class="post-card">
+          <div class="post-type">${escapeHtml(typeLabel)} · ${escapeHtml(post.platform || "text")}</div>
+          ${contentHtml}
+          <div class="post-meta"><span class="post-chars">${post.char_count || 0} симв.</span></div>
+        </div>
+      `;
+    }).join("");
+
+    detail.innerHTML = `
+      <div class="collection-detail-header">
+        <button class="btn-sm" onclick="closeCollectionDetail()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
+          Назад
+        </button>
+        <div class="collection-detail-actions">
+          <button class="btn-sm" onclick="downloadCollection('${data.id}')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Скачать TXT
+          </button>
+          <button class="btn-sm btn-danger" onclick="deleteCollection('${data.id}')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            Удалить
+          </button>
+        </div>
+      </div>
+      <div class="collection-detail-title">${escapeHtml(data.video_title || "Без названия")}</div>
+      <div class="collection-detail-meta">${date} · ${data.posts?.length || 0} пост${data.posts?.length > 1 ? (data.posts.length < 5 ? "а" : "ов") : ""}</div>
+      <div class="posts-tile-grid">${postsHtml}</div>
+    `;
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function closeCollectionDetail() {
+  document.getElementById("collection-detail").style.display = "none";
+  document.getElementById("history-list").style.display = "block";
+}
+
+async function deleteCollection(id) {
+  if (!confirm("Удалить эту коллекцию?")) return;
+  try {
+    const res = await fetch(`${API_BASE}/posts/${id}`, { method: "DELETE", headers: authHeaders() });
+    if (!res.ok) throw new Error("Ошибка удаления");
+    closeCollectionDetail();
+    loadPostHistory(document.getElementById("history-search")?.value);
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function downloadCollection(id) {
+  try {
+    const res = await fetch(`${API_BASE}/posts/${id}/download`, { headers: authHeaders() });
+    if (!res.ok) throw new Error("Ошибка скачивания");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const disposition = res.headers.get("content-disposition");
+    const match = disposition?.match(/filename="(.+)"/);
+    a.download = match ? match[1] : `collection-${id.slice(0, 8)}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function onHistorySearch(value) {
+  clearTimeout(historySearchTimeout);
+  historySearchTimeout = setTimeout(() => loadPostHistory(value.trim()), 400);
 }
 
 function showError(message) {

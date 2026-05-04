@@ -1159,7 +1159,7 @@ Max Concurrent: 5 (Waves 1 & 3)
   - Files: `frontend/index.html`, `frontend/app.js`, `frontend/style.css`
   - Pre-commit: Manual verification
 
-- [ ] 12. "История" Tab — Post History Browsing with Search
+- [x] 12. "История" Tab — Post History Browsing with Search
 
   **What to do**:
   - In `frontend/index.html`, add a new tab button "Історія" (or "История") alongside existing "Видео" and "Посты" tabs
