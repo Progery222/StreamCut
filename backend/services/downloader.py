@@ -49,7 +49,7 @@ class VideoDownloader:
         job_id: str,
         max_duration: int = 3600,
         progress_callback: Optional[Callable] = None,
-    ) -> Path:
+    ) -> tuple[Path, str | None]:
         loop = asyncio.get_event_loop()
 
         def _download():
@@ -64,7 +64,7 @@ class VideoDownloader:
 
                 shutil.copy2(local_path, target)
                 logger.info(f"Video from local path: {local_path} -> {target}")
-                return target
+                return target, None
 
             url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
 
@@ -77,7 +77,7 @@ class VideoDownloader:
 
                     shutil.copy2(cached, target)
                     logger.info(f"Video from local cache: {cached}")
-                    return target
+                    return target, None
 
             # 2) Check MinIO cache
             if storage.enabled:
@@ -86,7 +86,7 @@ class VideoDownloader:
                     target = self.output_dir / f"{job_id}.{ext}"
                     if storage.download(s3_key, target):
                         logger.info(f"Video from MinIO cache: {s3_key}")
-                        return target
+                        return target, None
 
             # 3) Download fresh
             ydl_opts = self._get_ydl_opts(job_id, progress_callback)
@@ -101,6 +101,7 @@ class VideoDownloader:
                 if max_duration > 0 and duration > max_duration:
                     raise ValueError(f"Видео слишком длинное: {duration}с (максимум {max_duration}с)")
 
+                title = info.get("title")
                 ydl.download([url])
 
                 for ext in ["mp4", "mkv", "webm", "avi"]:
@@ -119,7 +120,7 @@ class VideoDownloader:
                             except Exception as e:
                                 logger.warning(f"MinIO cache upload failed: {e}")
                         logger.info(f"Video downloaded: {path}")
-                        return path
+                        return path, title
 
                 raise FileNotFoundError("Скачанный файл не найден")
 
@@ -130,7 +131,7 @@ class VideoDownloader:
         url: str,
         job_id: str,
         progress_callback: Callable | None = None,
-    ) -> Path:
+    ) -> tuple[Path, str | None]:
         """Download only the audio track from a video URL for Whisper transcription."""
         loop = asyncio.get_event_loop()
 
@@ -146,7 +147,7 @@ class VideoDownloader:
 
                 shutil.copy2(local_path, target)
                 logger.info(f"Audio from local path: {local_path} -> {target}")
-                return target
+                return target, None
 
             url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
 
@@ -159,7 +160,7 @@ class VideoDownloader:
 
                     shutil.copy2(cached, target)
                     logger.info(f"Audio from local cache: {cached}")
-                    return target
+                    return target, None
 
             # 2) Check MinIO cache
             if storage.enabled:
@@ -168,7 +169,7 @@ class VideoDownloader:
                     target = self.output_dir / f"{job_id}.{ext}"
                     if storage.download(s3_key, target):
                         logger.info(f"Audio from MinIO cache: {s3_key}")
-                        return target
+                        return target, None
 
             # 3) Download fresh audio
             output_template = str(self.output_dir / f"{job_id}.%(ext)s")
@@ -197,6 +198,8 @@ class VideoDownloader:
                 ydl_opts["cookiefile"] = str(cookie_path)
 
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                title = info.get("title") if info else None
                 ydl.download([url])
 
             for ext in ["m4a", "mp3", "opus", "ogg", "wav", "webm"]:
@@ -215,7 +218,7 @@ class VideoDownloader:
                         except Exception as e:
                             logger.warning(f"MinIO cache upload failed: {e}")
                     logger.info(f"Audio downloaded: {path}")
-                    return path
+                    return path, title
 
             raise FileNotFoundError("Скачанный аудио файл не найден")
 

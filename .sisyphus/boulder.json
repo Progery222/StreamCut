@@ -1,0 +1,26 @@
+{
+  "active_plan": "C:\\Projects\\StreamCut\\.sisyphus\\plans\\posts-improvements.md",
+  "started_at": "2026-05-04T08:35:00.000Z",
+  "session_ids": [
+    "ses_22119f7bcffe6IfaTzv2jYqHNH",
+    "ses_20df0e606ffe05jol0cXYZ5647"
+  ],
+  "session_origins": {
+    "ses_22119f7bcffe6IfaTzv2jYqHNH": "direct",
+    "ses_20df0e606ffe05jol0cXYZ5647": "direct"
+  },
+  "plan_name": "posts-improvements",
+  "agent": "atlas",
+  "task_sessions": {
+    "todo:1": {
+      "task_key": "todo:1",
+      "task_label": "1",
+      "task_title": "PostItem Model Update — Add `hook` and `body` Fields",
+      "session_id": "ses_20dd707d8ffe26KtuYvHxlfb1n",
+      "agent": "Sisyphus-Junior",
+      "category": "quick",
+      "updated_at": "2026-05-04T08:49:19.435Z"
+    }
+  },
+  "previous_plan": "hook-bold-text"
+}

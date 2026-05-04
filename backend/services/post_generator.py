@@ -17,6 +17,8 @@ _SYSTEM_PROMPTS = {
         "Каждый пост должен раскрывать одну конкретную идею. Не повторяйся. "
         "{theme_block} {style_block} {language_block} "
         "Начни каждый пост с короткого цепляющего крючка (hook) — одной фразы, которая захватывает внимание. Затем напиши основную часть (body). "
+        "Start the hook with an emoji that matches the topic/mood (e.g., 🔥 for exciting, 💡 for insights, 🎯 for targeted). The emoji should be the first character of the hook field. "
+        'Return hook and body as separate fields in the JSON response: {{"hook": "...", "body": "..."}}. '
         'Верни ТОЛЬКО JSON: {{"posts": [{{"hook": "крючок 1", "body": "текст 1"}}, ...]}}. Никакого текста до или после JSON.'
     ),
     "trigger": (
@@ -24,6 +26,8 @@ _SYSTEM_PROMPTS = {
         "(лимит 280 символов). Пиши в стиле автора видео. "
         "{theme_block} {style_block} {language_block} "
         "Начни каждый пост с короткого цепляющего крючка (hook) — одной фразы, которая захватывает внимание. Затем напиши основную часть (body). "
+        "Start the hook with an emoji that matches the topic/mood (e.g., 🔥 for exciting, 💡 for insights, 🎯 for targeted). The emoji should be the first character of the hook field. "
+        'Return hook and body as separate fields in the JSON response: {{"hook": "...", "body": "..."}}. '
         'Верни ТОЛЬКО JSON: {{"posts": [{{"hook": "крючок 1", "body": "текст 1"}}, ...]}}. Никакого текста до или после JSON.'
     ),
     "bite": (
@@ -31,6 +35,8 @@ _SYSTEM_PROMPTS = {
         "для X/Twitter (лимит 280 символов). "
         "{theme_block} {style_block} {language_block} "
         "Начни каждый пост с короткого цепляющего крючка (hook) — одной фразы, которая захватывает внимание. Затем напиши основную часть (body). "
+        "Start the hook with an emoji that matches the topic/mood (e.g., 🔥 for exciting, 💡 for insights, 🎯 for targeted). The emoji should be the first character of the hook field. "
+        'Return hook and body as separate fields in the JSON response: {{"hook": "...", "body": "..."}}. '
         'Верни ТОЛЬКО JSON: {{"posts": [{{"hook": "крючок 1", "body": "текст 1"}}, ...]}}. Никакого текста до или после JSON.'
     ),
 }
@@ -130,8 +136,8 @@ class PostGenerator:
                 continue
             if chunk_idx not in chunk_posts:
                 chunk_posts[chunk_idx] = []
-            for content in result:
-                chunk_posts[chunk_idx].append({"content": content, "type": post_type})
+            for post_dict in result:
+                chunk_posts[chunk_idx].append({**post_dict, "type": post_type})
 
         # Step 5: Batch quality-rate per chunk
         rated_posts: list[dict] = []
@@ -156,6 +162,8 @@ class PostGenerator:
                     PostItem(
                         type=post_type,
                         content=content,
+                        hook=p.get("hook"),
+                        body=p.get("body"),
                         char_count=len(content),
                         platform=platforms[post_type],
                         moment_title=None,
@@ -282,30 +290,35 @@ class PostGenerator:
             raw = await self._call_llm(system_prompt, user_prompt)
             data = self._parse_json_response(raw)
 
-        def _format_post(p: dict) -> str:
+        def _format_post(p: dict) -> dict:
             hook = p.get("hook")
             body = p.get("body")
             content = p.get("content")
+            result_content = ""
             if hook is not None and body is not None:
                 try:
                     bold_hook = to_unicode_bold(str(hook).strip())
                 except Exception as e:
                     logger.warning("Ошибка форматирования хука: %s", e)
                     bold_hook = str(hook).strip()
-                return f"{bold_hook}\n\n{str(body).strip()}"
+                result_content = f"{bold_hook}\n\n{str(body).strip()}"
             elif hook is not None:
                 try:
-                    return to_unicode_bold(str(hook).strip())
+                    result_content = to_unicode_bold(str(hook).strip())
                 except Exception as e:
                     logger.warning("Ошибка форматирования хука: %s", e)
-                    return str(hook).strip()
+                    result_content = str(hook).strip()
             elif body is not None:
-                return str(body).strip()
+                result_content = str(body).strip()
             elif content is not None:
-                return str(content).strip()
-            return ""
+                result_content = str(content).strip()
+            return {
+                "content": result_content,
+                "hook": str(hook).strip() if hook is not None else None,
+                "body": str(body).strip() if body is not None else None,
+            }
 
-        contents: list[str] = []
+        contents: list[dict] = []
         if isinstance(data, dict):
             posts = data.get("posts", [])
             if isinstance(posts, list):
@@ -313,7 +326,7 @@ class PostGenerator:
                     if isinstance(p, dict):
                         contents.append(_format_post(p))
                     elif isinstance(p, str):
-                        contents.append(p.strip())
+                        contents.append({"content": p.strip(), "hook": None, "body": None})
             else:
                 contents.append(_format_post(data))
         elif isinstance(data, list):
@@ -321,15 +334,16 @@ class PostGenerator:
                 if isinstance(p, dict):
                     contents.append(_format_post(p))
                 elif isinstance(p, str):
-                    contents.append(p.strip())
+                    contents.append({"content": p.strip(), "hook": None, "body": None})
         elif isinstance(data, str):
-            contents.append(data.strip())
+            contents.append({"content": data.strip(), "hook": None, "body": None})
 
         seen = set()
         unique = []
         for c in contents:
-            if c and c not in seen:
-                seen.add(c)
+            text = c.get("content", "")
+            if text and text not in seen:
+                seen.add(text)
                 unique.append(c)
 
         return unique

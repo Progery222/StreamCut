@@ -4,6 +4,9 @@ services:
     restart: always
     ports:
       - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
 
   backend:
     build:
@@ -61,3 +64,6 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+
+volumes:
+  redis_data:

@@ -111,6 +111,7 @@ async def create_job(request: CreateJobRequest, username: str = Depends(get_curr
         status=JobStatus.PENDING,
         message="Задача создана",
         progress=0,
+        video_title=None,
     )
 
 
@@ -164,6 +165,7 @@ async def create_batch(request: CreateBatchRequest, username: str = Depends(get_
                 status=JobStatus.PENDING,
                 message=f"В очереди: {url[:60]}",
                 progress=0,
+                video_title=None,
             )
         )
 
@@ -200,6 +202,7 @@ async def get_batch(batch_id: str, username: str = Depends(get_current_user)):
                 shorts=data.get("shorts"),
                 posts=data.get("posts"),
                 error=data.get("error"),
+                video_title=data.get("video_title"),
             )
         )
 
@@ -227,6 +230,7 @@ async def list_jobs(username: str = Depends(get_current_user)):
                         shorts=data.get("shorts"),
                         posts=data.get("posts"),
                         error=data.get("error"),
+                        video_title=data.get("video_title"),
                     )
                 )
     return jobs
@@ -253,6 +257,7 @@ async def get_job(job_id: str, username: str = Depends(get_current_user)):
         shorts=data.get("shorts"),
         posts=data.get("posts"),
         error=data.get("error"),
+        video_title=data.get("video_title"),
     )
 
 
@@ -387,7 +392,7 @@ async def download_video(url: str):
         # Безопасное имя файла
         safe_title = "".join(c for c in title if c.isalnum() or c in " _-").strip()[:80] or "video"
 
-        video_path = await downloader.download(url=url, job_id=f"dl_{file_id}", max_duration=0)
+        video_path, _ = await downloader.download(url=url, job_id=f"dl_{file_id}", max_duration=0)
 
         return FileResponse(
             path=str(video_path),

@@ -136,6 +136,17 @@ def _write_posts_to_state(job_id: str, posts: list[PostItem]):
     _redis.setex(key, 86400, json.dumps(data))
 
 
+def _write_video_title_to_state(job_id: str, video_title: str | None):
+    key = f"job:{job_id}:state"
+    raw = _redis.get(key)
+    if raw:
+        data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+    else:
+        data = {}
+    data["video_title"] = video_title
+    _redis.setex(key, 86400, json.dumps(data))
+
+
 @celery_app.task(bind=True, name="process_video")
 def process_video(self, job_id: str, url: str, options: dict):
     loop = asyncio.new_event_loop()
@@ -204,12 +215,13 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
             )
             logger.info(f"[{job_id}] Скачивание: {url}")
 
-            video_path = await downloader.download(
+            video_path, video_title = await downloader.download(
                 url=url,
                 job_id=job_id,
                 max_duration=settings.max_video_duration,
                 progress_callback=on_download_progress,
             )
+            _write_video_title_to_state(job_id, video_title)
             done_steps.append("download")
             logger.info(f"[{job_id}] Видео скачано: {video_path}")
 
@@ -452,11 +464,12 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                 )
                 logger.info(f"[{job_id}] Скачивание аудио: {url}")
 
-                video_path = await downloader.download_audio(
+                video_path, video_title = await downloader.download_audio(
                     url=url,
                     job_id=job_id,
                     progress_callback=on_download_progress,
                 )
+                _write_video_title_to_state(job_id, video_title)
                 done_steps.append("download")
                 logger.info(f"[{job_id}] Аудио скачано: {video_path}")
 
@@ -647,7 +660,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             async def _extract_subs():
                 return await subtitle_extractor.extract(url, language if language != "auto" else "en")
 
-            video_path, segments = await asyncio.gather(_download(), _extract_subs())
+            video_path_tuple, segments = await asyncio.gather(_download(), _extract_subs())
+            video_path, video_title = video_path_tuple
+            _write_video_title_to_state(job_id, video_title)
             done_steps.append("download")
             if segments:
                 logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")

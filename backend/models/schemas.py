@@ -73,6 +73,8 @@ class StepInfo(BaseModel):
 class PostItem(BaseModel):
     type: Literal["meaningful", "trigger", "bite"]
     content: str
+    hook: str | None = None
+    body: str | None = None
     char_count: int
     platform: str
     moment_title: str | None = None
@@ -87,6 +89,7 @@ class JobResponse(BaseModel):
     shorts: list[dict] | None = None
     posts: list[PostItem] | None = None
     error: str | None = None
+    video_title: str | None = None
 
 
 class VideoMoment(BaseModel):
@@ -111,3 +114,27 @@ class TranscriptSegment(BaseModel):
     text: str
     words: list[WordTimestamp] | None = None
     no_speech_prob: float | None = None
+
+
+class SavedPostCollection(BaseModel):
+    id: str
+    username: str
+    video_title: str
+    posts: list[PostItem]
+    created_at: str
+    job_id: str | None = None
+
+
+class PostCollectionSummary(BaseModel):
+    id: str
+    video_title: str
+    created_at: str
+    post_count: int
+    platforms: list[str]
+
+
+class PostSearchQuery(BaseModel):
+    search: str | None = None
+    platform: str | None = None
+    limit: int = 20
+    offset: int = 0

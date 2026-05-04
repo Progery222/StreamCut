@@ -17,6 +17,7 @@ services:
     ports: !override []
     volumes:
       - redis-data:/data
+    command: redis-server --appendonly yes
 
   backend:
     restart: unless-stopped
