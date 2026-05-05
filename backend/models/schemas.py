@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 FootageLayout = Literal["none", "background", "footage_top", "footage_bottom"]
 CaptionPosition = Literal["auto", "fixed_bottom"]
@@ -38,6 +38,13 @@ class CreateJobRequest(BaseModel):
     output_mode: OutputMode = "shorts"
     post_footer: str | None = None
 
+    @field_validator("max_shorts")
+    @classmethod
+    def validate_max_shorts(cls, v: int | None) -> int | None:
+        if v is not None and v < 0:
+            raise ValueError("max_shorts must be >= 0")
+        return v
+
 
 class CreateBatchRequest(BaseModel):
     urls: list[str]
@@ -55,6 +62,13 @@ class CreateBatchRequest(BaseModel):
     publish_targets: list[str] | None = None
     output_mode: OutputMode = "shorts"
     post_footer: str | None = None
+
+    @field_validator("max_shorts")
+    @classmethod
+    def validate_max_shorts(cls, v: int | None) -> int | None:
+        if v is not None and v < 0:
+            raise ValueError("max_shorts must be >= 0")
+        return v
 
 
 class BatchResponse(BaseModel):
