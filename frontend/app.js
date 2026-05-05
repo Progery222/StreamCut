@@ -8,6 +8,7 @@ let currentBatchId = null;
 let batchPollingInterval = null;
 let currentOutputMode = "shorts";
 let postsRendered = false;
+let currentMaxShorts = null;
 
 const _PLATFORM_META = {
   threads: { label: "Threads 🧵", order: 0 },
@@ -474,6 +475,7 @@ async function startProcessing() {
   btn.disabled = true;
   startTime = Date.now();
   postsRendered = false;
+  currentMaxShorts = parseInt(document.getElementById("max-shorts").value);
 
   document.getElementById("input-section").style.display = "none";
   document.getElementById("progress-section").style.display = "block";
@@ -601,13 +603,21 @@ function renderSteps(steps) {
         el.className = `step-item ${step.status}`;
         el.querySelector(".step-icon").innerHTML = getStepIcon(step.status);
       }
+      let detail = step.detail;
+      if (step.id === "analyze" && detail && detail.startsWith("Найдено:")) {
+        if (currentMaxShorts === 0) {
+          detail = detail + " моментов";
+        } else {
+          detail = null;
+        }
+      }
       const detailEl = el.querySelector(".step-detail");
-      if (step.detail) {
-        if (detailEl) detailEl.textContent = step.detail;
+      if (detail) {
+        if (detailEl) detailEl.textContent = detail;
         else {
           const d = document.createElement("div");
           d.className = "step-detail";
-          d.textContent = step.detail;
+          d.textContent = detail;
           el.querySelector(".step-content").appendChild(d);
         }
       } else if (detailEl) detailEl.remove();
@@ -1113,6 +1123,7 @@ function resetUI() {
   startTime = null;
   postsRendered = false;
   window._lastPosts = null;
+  currentMaxShorts = null;
   if (pollingInterval) clearInterval(pollingInterval);
   if (batchPollingInterval) clearInterval(batchPollingInterval);
   document.getElementById("input-section").style.display = "block";
@@ -1204,7 +1215,7 @@ function collectSettings() {
 
 function applySettings(s) {
   document.getElementById("language").value = s.language || "auto";
-  document.getElementById("max-shorts").value = String(s.max_shorts || 5);
+  document.getElementById("max-shorts").value = String(s.max_shorts != null ? s.max_shorts : 5);
   document.getElementById("caption-style").value = s.caption_style || "default";
   document.getElementById("reframe-mode").value = s.reframe_mode || "center";
   document.getElementById("add-music").value = s.add_music || "none";
