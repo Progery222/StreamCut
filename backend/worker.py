@@ -384,6 +384,15 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
                 max_duration=options.get("max_duration", settings.max_short_duration),
                 video_path=video_path,
             )
+            found_count = len(moments)
+            update_job_state(
+                job_id,
+                "analyzing",
+                55,
+                f"Найдено: {found_count} моментов",
+                steps=_build_steps("analyze", f"Найдено: {found_count}", done_steps, steps),
+            )
+            logger.info(f"[{job_id}] Найдено: {found_count} моментов")
         done_steps.append("analyze")
 
         if not moments:
@@ -814,6 +823,15 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                 max_duration=options.get("max_duration", settings.max_short_duration),
                 video_path=video_path,
             )
+            found_count = len(moments)
+            update_job_state(
+                job_id,
+                "analyzing",
+                55,
+                f"Найдено: {found_count} моментов",
+                steps=_build_steps("analyze", f"Найдено: {found_count}", done_steps, steps),
+            )
+            logger.info(f"[{job_id}] Найдено: {found_count} моментов")
         done_steps.append("analyze")
 
         if not moments:

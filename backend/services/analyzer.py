@@ -23,10 +23,18 @@ _MUSIC_SYMBOLS = re.compile(r"^[\s♪♫🎵🎶🎤\.\,\!\?\-–—…\*#]+$")
 
 # Whisper галлюцинирует на музыке — повторяет одну фразу или выдаёт бред
 _HALLUCINATION_PHRASES = {
-    "thank you", "thanks for watching", "subscribe", "подпишись",
-    "спасибо за просмотр", "ставьте лайки", "до свидания",
-    "thank you for watching", "please subscribe", "like and subscribe",
-    "благодарю за внимание", "продолжение следует",
+    "thank you",
+    "thanks for watching",
+    "subscribe",
+    "подпишись",
+    "спасибо за просмотр",
+    "ставьте лайки",
+    "до свидания",
+    "thank you for watching",
+    "please subscribe",
+    "like and subscribe",
+    "благодарю за внимание",
+    "продолжение следует",
 }
 
 
@@ -85,12 +93,43 @@ USER_PROMPT_TEMPLATE = """Вот транскрипт видео с времен
 
 CRITICAL: The language of title, hook, description MUST match the transcript language. If transcript is in English — respond in English. If in Russian — respond in Russian."""
 
+USER_PROMPT_TEMPLATE_AUTO = """Вот транскрипт видео с временными метками (формат: [секунды] текст).
+ВАЖНО: язык транскрипта — {detected_lang}. Все поля (title, hook, description) пиши СТРОГО на {detected_lang}.
+
+{transcript}
+
+Найди ВСЕ качественные моменты для шортсов. Не ограничивайся определённым количеством — ищи столько, сколько видео позволяет. Качество важнее количества, но не останавливайся после первых находок. Каждый момент должен быть от {min_dur} до {max_dur} секунд. Бери реально интересные, вирусные, цепляющие моменты. Не ленись и пройди по всему транскрипту от начала до конца, чтобы найти все качественные моменты. ОБЯЗАТЕЛЬНО делай шортсы РАЗНОЙ длины, подстраивайся под смысл разговора (например, один на 25 секунд, другой на 50). Не делай все клипы короткими!
+
+Верни JSON объект с ключом "moments" — массив объектов:
+[
+  {{
+    "start": <число секунд>,
+    "end": <число секунд>,
+    "title": "<короткий цепляющий заголовок>",
+    "description": "<описание что происходит в клипе, 1-2 предложения>",
+    "score": <оценка виральности от 1 до 10>,
+    "hook": "<цепляющая фраза для первых 3 сек, максимум 8 слов — крючок>",
+    "mood": "<настроение клипа: upbeat, calm или motivation>"
+  }}
+]
+
+Требования:
+1. start и end — точные числа секунд из транскрипта. Начинай с НАЧАЛА фразы, не с тишины
+2. Клипы не должны перекрываться
+3. Выбирай только завершённые мысли, не обрезай на полуслове
+4. Сортируй по score (сначала лучшие). Ставь score 7+ только действительно цепляющим моментам
+5. ЯЗЫК: title, hook и description пиши НА ТОМ ЖЕ ЯЗЫКЕ что и текст транскрипта. Если транскрипт на английском — ВСЁ на английском (title, hook, description — ALL IN ENGLISH). Если на русском — ВСЁ на русском. НЕ ПЕРЕВОДИ. Определи язык по первым строкам транскрипта
+6. В клипе должна быть ПЛОТНАЯ речь — никаких длинных пауз или тишины внутри клипа
+
+CRITICAL: The language of title, hook, description MUST match the transcript language. If transcript is in English — respond in English. If in Russian — respond in Russian."""
+
 
 class MomentAnalyzer:
     def __init__(self):
         self.provider = settings.analyzer_provider
         if self.provider == "ollama":
             import httpx
+
             self.client = AsyncOpenAI(
                 base_url=settings.ollama_base_url,
                 api_key="ollama",
@@ -126,12 +165,30 @@ class MomentAnalyzer:
         text = seg.text.strip().lower()
         # Типичные паттерны песен: команды, повторы, ритм
         song_markers = [
-            "slide to the", "take it down", "bring it up", "put it on",
-            "lean back", "criss-cross", "spin out", "hoedown", "boogie",
-            "get into it", "have fun", "get real loose", "throw down",
-            "dip with it", "clap your", "hands up", "move your",
-            "shake your", "let me see", "come on", "let's go",
-            "everybody", "one more time", "right now",
+            "slide to the",
+            "take it down",
+            "bring it up",
+            "put it on",
+            "lean back",
+            "criss-cross",
+            "spin out",
+            "hoedown",
+            "boogie",
+            "get into it",
+            "have fun",
+            "get real loose",
+            "throw down",
+            "dip with it",
+            "clap your",
+            "hands up",
+            "move your",
+            "shake your",
+            "let me see",
+            "come on",
+            "let's go",
+            "everybody",
+            "one more time",
+            "right now",
         ]
         for marker in song_markers:
             if marker in text:
@@ -157,6 +214,7 @@ class MomentAnalyzer:
                 bad_indices.update({i, i + 1})
 
         from collections import Counter
+
         text_counts = Counter(s.text.strip().lower() for s in segments if len(s.text.strip()) > 5)
         # Фраза 3+ раз — подозрительно (песня/галлюцинация)
         frequent = {text for text, count in text_counts.items() if count >= 3}
@@ -174,7 +232,7 @@ class MomentAnalyzer:
         bad_indices = set()
         window = 5  # проверяем окнами по 5 сегментов
         for i in range(len(segments) - window + 1):
-            block = segments[i:i + window]
+            block = segments[i : i + window]
             avg_nsp = sum(s.no_speech_prob or 0 for s in block) / window
             avg_dur = sum(s.end - s.start for s in block) / window
             # Блок коротких сегментов с повышенным no_speech_prob = музыка
@@ -184,9 +242,7 @@ class MomentAnalyzer:
             logger.info(f"Музыкальные блоки: {len(bad_indices)} сегментов")
         return bad_indices
 
-    def _filter_speech_segments(
-        self, segments: List[TranscriptSegment]
-    ) -> List[TranscriptSegment]:
+    def _filter_speech_segments(self, segments: List[TranscriptSegment]) -> List[TranscriptSegment]:
         repetition_indices = self._detect_repetitions(segments)
         music_block_indices = self._detect_music_blocks(segments)
 
@@ -234,6 +290,7 @@ class MomentAnalyzer:
 
     async def _call_gemini(self, user_prompt: str) -> str:
         from google import genai
+
         loop = asyncio.get_event_loop()
 
         def _sync_call():
@@ -250,9 +307,41 @@ class MomentAnalyzer:
 
         return await loop.run_in_executor(None, _sync_call)
 
+    @staticmethod
+    def _get_user_prompt(
+        max_moments: int,
+        min_dur: int,
+        max_dur: int,
+        transcript: str,
+        detected_lang: str,
+    ) -> str:
+        if max_moments == 0:
+            return USER_PROMPT_TEMPLATE_AUTO.format(
+                transcript=transcript,
+                min_dur=min_dur,
+                max_dur=max_dur,
+                detected_lang=detected_lang,
+            )
+        return USER_PROMPT_TEMPLATE.format(
+            transcript=transcript,
+            max_moments=max_moments,
+            min_dur=min_dur,
+            max_dur=max_dur,
+            detected_lang=detected_lang,
+        )
+
+    @staticmethod
+    def _calculate_auto_limit(segments: List[TranscriptSegment], min_duration: int) -> int:
+        if not segments:
+            return 0
+        return min(100, int(segments[-1].end / min_duration))
+
     async def _analyze_chunked(
-        self, segments: List[TranscriptSegment],
-        max_moments: int, min_duration: int, max_duration: int,
+        self,
+        segments: List[TranscriptSegment],
+        max_moments: int,
+        min_duration: int,
+        max_duration: int,
         detected_lang: str,
     ) -> str:
         """Разбивает длинный транскрипт на чанки по ~15 мин и анализирует каждый."""
@@ -271,9 +360,12 @@ class MomentAnalyzer:
 
         if total_dur <= CHUNK_DURATION * 1.5:
             transcript = self._format_transcript(segments)
-            user_prompt = USER_PROMPT_TEMPLATE.format(
-                transcript=transcript, max_moments=max_moments,
-                min_dur=min_duration, max_dur=max_duration, detected_lang=detected_lang,
+            user_prompt = self._get_user_prompt(
+                max_moments,
+                min_duration,
+                max_duration,
+                transcript,
+                detected_lang,
             )
             return await _call_provider(user_prompt)
 
@@ -281,7 +373,10 @@ class MomentAnalyzer:
         chunk_start = 0
         chunk_idx = 0
         num_chunks = max(1, int(total_dur / CHUNK_DURATION))
-        moments_per_chunk = max(3, (max_moments * 2) // num_chunks)
+        if max_moments == 0:
+            moments_per_chunk = max(5, int(CHUNK_DURATION / 30))
+        else:
+            moments_per_chunk = max(3, (max_moments * 2) // num_chunks)
 
         while chunk_start < total_dur:
             chunk_end = chunk_start + CHUNK_DURATION
@@ -295,9 +390,13 @@ class MomentAnalyzer:
             transcript = self._format_transcript(chunk_segs)
             logger.info(f"Ollama чанк {chunk_idx}: {chunk_start:.0f}s-{chunk_end:.0f}s ({len(chunk_segs)} сегментов)")
 
-            user_prompt = USER_PROMPT_TEMPLATE.format(
-                transcript=transcript, max_moments=moments_per_chunk,
-                min_dur=min_duration, max_dur=max_duration, detected_lang=detected_lang,
+            chunk_max_moments = 0 if max_moments == 0 else moments_per_chunk
+            user_prompt = self._get_user_prompt(
+                chunk_max_moments,
+                min_duration,
+                max_duration,
+                transcript,
+                detected_lang,
             )
 
             try:
@@ -340,14 +439,14 @@ class MomentAnalyzer:
             raw_stripped = raw_stripped.split("```", 1)[1].split("```", 1)[0].strip()
 
         for i, ch in enumerate(raw_stripped):
-            if ch in ('{', '['):
+            if ch in ("{", "["):
                 raw_stripped = raw_stripped[i:]
                 break
 
         try:
             return json.loads(raw_stripped)
         except json.JSONDecodeError:
-            match = re.search(r'(\{[\s\S]*\}|\[[\s\S]*\])', raw)
+            match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", raw)
             if match:
                 return json.loads(match.group(1))
             raise ValueError(f"AI вернул не-JSON: {raw[:300]}")
@@ -375,14 +474,18 @@ class MomentAnalyzer:
 
         # Определяем язык транскрипта по первым сегментам
         sample_text = " ".join(s.text for s in segments[:20])
-        russian_chars = sum(1 for c in sample_text if '\u0400' <= c <= '\u04ff')
+        russian_chars = sum(1 for c in sample_text if "\u0400" <= c <= "\u04ff")
         is_russian = russian_chars > len(sample_text) * 0.3
         detected_lang = "русском" if is_russian else "English (английском)"
         logger.info(f"Язык транскрипта: {detected_lang}")
 
         # Используем чанкирование всегда, чтобы обойти потери контекста и лимиты токенов
         raw = await self._analyze_chunked(
-            segments, max_moments, min_duration, max_duration, detected_lang,
+            segments,
+            max_moments,
+            min_duration,
+            max_duration,
+            detected_lang,
         )
 
         logger.info(f"Ответ от AI: {raw[:200]}...")
@@ -440,14 +543,16 @@ class MomentAnalyzer:
             orig_in_range = [s for s in all_segments if s.end > start and s.start < end]
             music_count = sum(1 for s in orig_in_range if self._is_music_segment(s))
             if orig_in_range and music_count / len(orig_in_range) > 0.3:
-                logger.info(f"Пропуск момента {start:.1f}-{end:.1f}: {music_count}/{len(orig_in_range)} музыка в оригинале")
+                logger.info(
+                    f"Пропуск момента {start:.1f}-{end:.1f}: {music_count}/{len(orig_in_range)} музыка в оригинале"
+                )
                 continue
 
             moments.append(
                 VideoMoment(
                     start=round(start, 2),
                     end=round(end, 2),
-                    title=m.get("title", f"Момент {len(moments)+1}"),
+                    title=m.get("title", f"Момент {len(moments) + 1}"),
                     description=m.get("description", ""),
                     score=int(m.get("score", 5)),
                     hook=m.get("hook"),
@@ -457,12 +562,10 @@ class MomentAnalyzer:
 
         moments.sort(key=lambda x: x.score, reverse=True)
         logger.info(f"Выбрано {len(moments)} моментов")
-        return moments[:max_moments]
+        return moments if max_moments == 0 else moments[:max_moments]
 
     @staticmethod
-    def _snap_to_speech(
-        segments: List[TranscriptSegment], start: float, end: float
-    ) -> tuple:
+    def _snap_to_speech(segments: List[TranscriptSegment], start: float, end: float) -> tuple:
         """Сдвигает start/end к границам ближайших сегментов речи внутри диапазона."""
         in_range = [s for s in segments if s.end > start and s.start < end]
         if not in_range:
@@ -470,16 +573,10 @@ class MomentAnalyzer:
         return max(start, in_range[0].start - 0.3), min(end, in_range[-1].end + 0.3)
 
     @staticmethod
-    def _speech_density(
-        segments: List[TranscriptSegment], start: float, end: float
-    ) -> float:
+    def _speech_density(segments: List[TranscriptSegment], start: float, end: float) -> float:
         """Доля времени с речью в интервале [start, end]."""
         duration = end - start
         if duration <= 0:
             return 0
-        speech_time = sum(
-            min(s.end, end) - max(s.start, start)
-            for s in segments
-            if s.end > start and s.start < end
-        )
+        speech_time = sum(min(s.end, end) - max(s.start, start) for s in segments if s.end > start and s.start < end)
         return speech_time / duration
