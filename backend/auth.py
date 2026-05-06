@@ -37,10 +37,15 @@ def get_user(username: str) -> dict | None:
 
 
 def create_user(username: str, password: str):
-    _redis.set(f"user:{username}", json.dumps({
-        "hashed_password": hash_password(password),
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }))
+    _redis.set(
+        f"user:{username}",
+        json.dumps(
+            {
+                "hashed_password": hash_password(password),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ),
+    )
 
 
 def get_current_user(authorization: Optional[str] = Header(None)) -> str:

@@ -1,0 +1,16 @@
+﻿T4 QA: API Mode Testing
+=======================
+
+PASS: POST /api/jobs with output_mode='shorts' -> 200, job_id returned
+PASS: POST /api/jobs with output_mode='posts' -> 200, job_id returned
+PASS: POST /api/jobs with output_mode='both' -> 200, job_id returned
+PASS: No 422 Validation Error for any mode
+
+FAIL: Worker runtime ignores output_mode - all modes processed as shorts pipeline
+      Root cause: Docker worker container running old code (not reloaded after deployment)
+      Evidence: Redis state for posts/both jobs shows shorts steps and shorts array, posts=null
+
+Static code inspection PASS:
+- worker.py has _pipeline_shorts, _pipeline_posts, _pipeline_both functions
+- worker.py line 151: output_mode = options.get('output_mode', 'shorts')
+- Both mode runs posts generation and shorts rendering in parallel (asyncio.gather)

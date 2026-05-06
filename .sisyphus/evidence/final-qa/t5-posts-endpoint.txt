@@ -1,0 +1,10 @@
+﻿T5 QA: Posts Endpoint & Backward Compat
+========================================
+
+PASS: GET /jobs/{id} returns posts field (null when absent)
+PASS: GET /jobs/{id}/posts-txt endpoint exists
+PASS: posts-txt returns 404 when posts not found (correct behavior)
+PASS: Default output_mode='shorts' maintains backward compatibility
+PASS: Batch endpoint accepts output_mode
+
+FAIL: Worker does not populate posts in Redis state (same runtime issue as T4)

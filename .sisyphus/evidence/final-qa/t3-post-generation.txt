@@ -1,0 +1,12 @@
+﻿T3 QA: Post Generation
+======================
+
+PASS: PostGenerator imports successfully
+PASS: Mock test: generates 3 posts (meaningful/threads, trigger/x, bite/x)
+PASS: Failure graceful: returns [] on AI failure, no exception propagated
+PASS: Chunking logic present for transcripts > 15 min
+PASS: 3 system prompts defined (meaningful, trigger, bite)
+
+Evidence:
+- backend/services/post_generator.py
+- Mock test output: 3 posts generated with correct types/platforms

@@ -3,8 +3,11 @@ from fastapi.security import OAuth2PasswordRequestForm
 from fastapi import Depends
 from pydantic import BaseModel
 from auth import (
-    get_user, create_user, verify_password,
-    create_access_token, get_current_user,
+    get_user,
+    create_user,
+    verify_password,
+    create_access_token,
+    get_current_user,
 )
 
 router = APIRouter()

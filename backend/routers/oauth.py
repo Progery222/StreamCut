@@ -15,6 +15,7 @@ _redis = redis_lib.from_url(settings.redis_url)
 
 # --- YouTube ---
 
+
 @router.get("/youtube/connect")
 async def youtube_connect(username: str = Depends(get_current_user)):
     state = str(uuid.uuid4())
@@ -48,6 +49,7 @@ async def youtube_disconnect(username: str = Depends(get_current_user)):
 
 # --- TikTok ---
 
+
 @router.get("/tiktok/connect")
 async def tiktok_connect(username: str = Depends(get_current_user)):
     state = str(uuid.uuid4())
@@ -80,6 +82,7 @@ async def tiktok_disconnect(username: str = Depends(get_current_user)):
 
 
 # --- Connections ---
+
 
 @router.get("/connections")
 async def get_connections(username: str = Depends(get_current_user)):

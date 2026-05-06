@@ -1,0 +1,41 @@
+Task T2 — Invalid URL Handling QA Evidence
+=============================================
+
+Date: 2026-04-29
+File: backend/services/subtitle_extractor.py
+
+## Test: Non-YouTube URL Returns None
+
+Command:
+  cd backend
+  $env:OPENAI_API_KEY="dummy"
+  python -c "
+    import asyncio
+    from services.subtitle_extractor import SubtitleExtractor
+    e = SubtitleExtractor()
+    result = asyncio.run(e.extract('https://example.com/not-youtube', 'en'))
+    print('invalid url result:', result)
+    assert result is None
+    print('invalid url test passed')
+  "
+
+Result:
+  invalid url result: None
+  invalid url test passed
+
+## Behavior
+
+- Non-YouTube URLs are rejected early by `_is_youtube_url()` regex check
+- No yt-dlp process spawned for invalid URLs
+- Returns None immediately without raising exceptions
+- This covers: non-YouTube domains, malformed URLs, unsupported platforms
+
+## Failure Modes That Return None
+
+1. URL does not match youtube.com or youtu.be → None
+2. yt-dlp process fails (403, network error) → None
+3. No subtitle file written (no subs available) → None
+4. VTT file exists but parses to zero cues → None
+5. Any exception during extraction → None (logged as warning)
+
+All failure paths verified by code review.

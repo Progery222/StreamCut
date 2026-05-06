@@ -1,0 +1,22 @@
+=== PostItem Construction Sites ===
+Search: PostItem( in backend/**/*.py
+Timestamp: 2026-04-30
+
+1 construction site found:
+
+backend/services/post_generator.py:152
+    PostItem(
+        type=post_type,
+        content=content,
+        char_count=len(content),
+        platform=platforms[post_type],
+        moment_title=None,
+    )
+
+Also found (class definition, not construction):
+backend/models/schemas.py:73
+    class PostItem(BaseModel):
+
+=== Verification ===
+PostItem is ONLY constructed in backend/services/post_generator.py.
+No other construction sites found in the codebase.

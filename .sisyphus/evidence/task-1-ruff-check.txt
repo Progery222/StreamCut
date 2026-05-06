@@ -1,0 +1,9 @@
+TASK: T1 — Ruff check on backend/models/schemas.py
+DATE: 2026-04-29
+
+COMMAND: python -m ruff check backend/models/schemas.py
+OUTPUT:
+  UP042 Class JobStatus inherits from both `str` and `enum.Enum`
+    --> backend\models\schemas.py:11:7
+
+NOTE: This is a pre-existing issue in the JobStatus enum. Per task instructions, existing models (including JobStatus) were NOT modified. All new code follows project conventions (str | None syntax, Literal types, field defaults).

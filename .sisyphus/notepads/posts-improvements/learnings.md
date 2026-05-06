@@ -283,3 +283,40 @@
 - `data-index` attribute on post cards ensures `copyPostText()` works correctly across sections
 - Ukrainian UI strings used per task requirements ("Додати", "Додано!", "Додати текст до всіх постів секції...")
 - Light section bar (`rgba(255,255,255,0.8)`) creates intentional contrast against dark theme
+
+
+## Code Quality Fixes (2026-05-04)
+
+### Issues Fixed
+1. **frontend/app.js** — applySectionText() now falls back from .post-content to .post-body for hook-based posts
+2. **backend/routers/posts.py** — _PLATFORM_LABELS keys changed to lowercase (threads, x) to match actual post.platform values
+3. **backend/main.py** — Same _PLATFORM_LABELS key fix
+4. **frontend/style.css** — Removed duplicate first CSS block for .post-card, .post-type, .post-content, .post-hook, .post-body, .post-meta, .post-platform, .post-chars, .post-actions (kept second block with correct values)
+5. **backend/services/post_generator.py** — _generate_posts_from_chunk() return type changed from list[str] to list[dict]
+6. **backend/routers/posts.py** — Added limit = min(limit, 100) upper bound in list_posts()
+
+### Verification
+- python -m pytest tests/ -v — 24/24 passed
+- python -m ruff check . — no new errors introduced in modified files
+
+
+## F2 Re-Review Fixes (2026-05-04)
+
+### Issue 1: frontend/app.js — applySectionText hook+body logic
+- **Problem**: For posts with both `hook` and `body`, `applySectionText` updated `post.content` with `_originalContent + text`, then set `.post-body textContent = post.content`. This caused the hook to appear twice (once in `.post-hook`, once in `.post-body`).
+- **Fix**: 
+  - Store `_originalBody` alongside `_originalContent` during `_renderPosts()` initialization.
+  - In `applySectionText()`: when `post.hook && post.body !== undefined`, only update `post.body = _originalBody + "\n\n" + text` and `post.content = post.hook + "\n\n" + post.body`.
+  - Update DOM: only `.post-body` gets updated; `.post-hook` remains unchanged.
+
+### Issue 2: backend/main.py — post_collection_id in all JobResponse constructors
+- **Problem**: `post_collection_id` was missing from `JobResponse` constructors in endpoints reading from Redis state (`get_batch`, `list_jobs`, `get_job`). Newly created jobs (`create_job`, `create_batch`) also lacked the field.
+- **Fix**: Added `post_collection_id` to all 5 `JobResponse(...)` calls:
+  - `create_job`: `post_collection_id=None`
+  - `create_batch`: `post_collection_id=None`
+  - `get_batch`: `post_collection_id=data.get("post_collection_id")`
+  - `list_jobs`: `post_collection_id=data.get("post_collection_id")`
+  - `get_job`: `post_collection_id=data.get("post_collection_id")`
+
+### Verification
+- `python -m pytest tests/ -v` — 24/24 passed

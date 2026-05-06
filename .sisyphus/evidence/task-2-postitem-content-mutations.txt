@@ -1,0 +1,12 @@
+=== PostItem.content Mutations ===
+Search: .content =  and .content +=  in backend/**/*.py (excluding .venv)
+Timestamp: 2026-04-30
+
+Results in project code:
+NONE. No .content = or .content += mutations found in backend/ source files.
+
+Note: Matches were found in third-party packages under backend/.venv/,
+but these are unrelated to PostItem or any project-defined class.
+
+=== Conclusion ===
+PostItem.content is NEVER modified after construction.

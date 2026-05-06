@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Test Post Hook/Body Styling</title>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .app { padding-top: 2rem; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h2 style="margin-bottom:1rem;color:var(--text)">Test: Hook + Body styling</h2>
+    <div id="posts-grid"></div>
+  </div>
+  <script>
+    // Minimal stubs to prevent app.js init errors
+    window.localStorage = window.localStorage || {};
+  </script>
+  <script src="app.js"></script>
+  <script>
+    const mockPosts = [
+      {
+        type: "meaningful",
+        hook: "🔥 Этот лайфхак изменит вашу жизнь",
+        body: "Многие люди не понимают, как правильно организовать свое время. В этом посте я расскажу о простом методе, который поможет вам стать продуктивнее.",
+        platform: "telegram",
+        char_count: 147
+      },
+      {
+        type: "trigger",
+        hook: "⚡️ Вы этого не знали!",
+        body: "Интересный факт о том, как работает наш мозг при принятии решений.",
+        platform: "vk",
+      },
+      {
+        type: "bite",
+        content: "Обычный пост без hook/body полей. Должен отображаться как раньше, с классом .post-content.",
+        platform: "text",
+      }
+    ];
+    document.addEventListener("DOMContentLoaded", () => {
+      _renderPosts(mockPosts);
+    });
+  </script>
+</body>
+</html>

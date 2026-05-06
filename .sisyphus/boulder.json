@@ -1,13 +1,17 @@
 {
   "active_plan": "C:\\Projects\\StreamCut\\.sisyphus\\plans\\posts-improvements.md",
   "started_at": "2026-05-04T08:35:00.000Z",
+  "completed_at": "2026-05-04T10:30:00.000Z",
+  "status": "completed",
   "session_ids": [
     "ses_22119f7bcffe6IfaTzv2jYqHNH",
-    "ses_20df0e606ffe05jol0cXYZ5647"
+    "ses_20df0e606ffe05jol0cXYZ5647",
+    "ses_20d0d3f8affeRITfipX6BLCoPQ"
   ],
   "session_origins": {
     "ses_22119f7bcffe6IfaTzv2jYqHNH": "direct",
-    "ses_20df0e606ffe05jol0cXYZ5647": "direct"
+    "ses_20df0e606ffe05jol0cXYZ5647": "direct",
+    "ses_20d0d3f8affeRITfipX6BLCoPQ": "appended"
   },
   "plan_name": "posts-improvements",
   "agent": "atlas",
@@ -38,6 +42,24 @@
       "agent": "Sisyphus-Junior",
       "category": "unspecified-high",
       "updated_at": "2026-05-04T09:11:49.543Z"
+    },
+    "todo:9": {
+      "task_key": "todo:9",
+      "task_label": "9",
+      "task_title": "Post Tile Layout + Platform Section Split (CSS + JS)",
+      "session_id": "ses_20dbcb650ffeEniZ8YDEqoHBQy",
+      "agent": "Sisyphus-Junior",
+      "category": "visual-engineering",
+      "updated_at": "2026-05-04T09:24:18.086Z"
+    },
+    "todo:12": {
+      "task_key": "todo:12",
+      "task_label": "12",
+      "task_title": "\"История\" Tab — Post History Browsing with Search",
+      "session_id": "ses_20d9d1cdaffe47okHdmSzx0xBB",
+      "agent": "Sisyphus-Junior",
+      "category": "visual-engineering",
+      "updated_at": "2026-05-04T10:17:41.067Z"
     }
   },
   "previous_plan": "hook-bold-text"

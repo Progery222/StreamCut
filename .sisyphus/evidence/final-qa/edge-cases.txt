@@ -1,0 +1,18 @@
+﻿Edge Cases QA
+=============
+
+1. No subtitles -> Whisper fallback
+   PASS: Code inspection confirms fallback in all 3 pipeline modes
+   - _pipeline_shorts: lines 222-287 (subtitles -> cache -> Whisper)
+   - _pipeline_posts: lines 394-507 (same pattern)
+   - _pipeline_both: lines 628-693 (same pattern)
+
+2. Rumble URL -> subtitle extractor returns None
+   PASS: SubtitleExtractor._is_youtube_url() returns False for Rumble
+   PASS: extract() returns None immediately for non-YouTube URLs
+   PASS: Worker falls back to Whisper/download for Rumble
+
+3. Both mode -> posts delivered before video done
+   PASS: Code inspection: _pipeline_both uses asyncio.gather with _generate_posts_task
+   PASS: _generate_posts_task calls _write_posts_to_state() before returning
+   FAIL: Runtime not verified due to worker running old code

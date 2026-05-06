@@ -1,0 +1,60 @@
+Task 3 QA Evidence — Post Generation Service
+=============================================
+Date: 2026-04-29
+File: backend/services/post_generator.py
+
+Structure Verification
+----------------------
+- PostGenerator class exists with async generate_posts() method
+- generate_posts signature: (transcript: list[TranscriptSegment], moments: list[VideoMoment] | None = None) -> list[PostItem]
+- Three internal post types: meaningful, trigger, bite
+- Platforms mapping: meaningful->threads, trigger->x, bite->x
+
+Parallelism
+-----------
+- asyncio.gather() used in generate_posts() for 3 post types
+- For long transcripts, asyncio.gather() also used for parallel chunk insight extraction
+
+Chunking
+--------
+- _CHUNK_DURATION = 900 (15 minutes), same as analyzer.py
+- Short transcripts (<= 1350s) sent in full
+- Long transcripts chunked, insights extracted per chunk in parallel, then posts generated from combined insights
+
+Prompts
+-------
+- meaningful: deep analysis, 2-4 paragraphs, Threads 500 char limit
+- trigger: provocative hook + bold take, 1-2 sentences, X/Twitter 280 char limit
+- bite: single punchy fact/quote, 1 sentence, X/Twitter 280 char limit
+
+LLM Config
+----------
+- Same provider selection as analyzer.py (openai/gemini/ollama)
+- Same _call_openai/_call_ollama/_call_gemini patterns
+- Model: gpt-4o-mini (hardcoded, same as analyzer.py)
+- Temperature: 0.3, max_tokens: 8000 (same as analyzer.py)
+
+Validation
+----------
+- char_count = len(content) for each generated post
+- type is Literal["meaningful", "trigger", "bite"] enforced by schema
+
+Error Handling
+--------------
+- Empty transcript -> returns [] with warning log
+- JSON parse failures -> 1 retry, then skip that post type
+- API errors per post type -> logged, other types still returned
+- Chunk insight parse failures -> logged, continues with available insights
+
+Ruff Check
+----------
+- python -m ruff check backend/services/post_generator.py -> ALL CHECKS PASSED
+
+Schema Addition
+---------------
+- PostItem added to backend/models/schemas.py:
+  type: Literal["meaningful", "trigger", "bite"]
+  content: str
+  char_count: int
+  platform: str
+  moment_title: str | None = None

@@ -1,0 +1,15 @@
+﻿T7 QA: Result Tabs & Post Cards
+================================
+
+PASS: showResults() function handles posts data
+PASS: Post cards render with correct types: Осмысленный, Триггер, Байт
+PASS: Posts rendered in .posts-grid container
+PASS: 3 .post-card elements created for 3 posts
+PASS: shorts-grid coexists with posts
+PASS: downloadPostsTxt() function exists and calls /jobs/{id}/posts-txt
+PASS: Client-side copy functionality present
+
+NOTE: No result tabs (Видео/Посты) found - posts and shorts displayed together
+      This is acceptable per implementation but differs from plan spec
+
+Screenshot: t7-posts-display.png

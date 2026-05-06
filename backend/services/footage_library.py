@@ -126,6 +126,7 @@ class FootageLibrary:
             raise RuntimeError("Footage library is empty — no categories available.")
         if requested == "random" and all_cats:
             import random
+
             return random.choice(all_cats)
         if requested and requested in all_cats:
             return requested
@@ -134,8 +135,10 @@ class FootageLibrary:
                 f"Category {requested!r} not found in footage library; falling back to a random category from {all_cats}"
             )
             import random
+
             return random.choice(all_cats)
         import random
+
         return random.choice(all_cats)
 
     def pick(
@@ -225,6 +228,4 @@ class FootageLibrary:
                 logger.info(f"Footage chunk fetched from MinIO: {s3_key}")
                 return local
 
-        raise FileNotFoundError(
-            f"Footage chunk not found locally or in MinIO: {relative_path}"
-        )
+        raise FileNotFoundError(f"Footage chunk not found locally or in MinIO: {relative_path}")

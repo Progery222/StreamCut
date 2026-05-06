@@ -67,9 +67,7 @@ class YouTubePublisher:
         import asyncio
 
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None, self._upload_sync, token_data, video_path, title, description
-        )
+        return await loop.run_in_executor(None, self._upload_sync, token_data, video_path, title, description)
 
     def _upload_sync(
         self,

@@ -278,7 +278,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         # Config for Watermark (professional style: centered logo and text)
         logo_path = Path("/app/storage/rumble_logo.png")
         use_watermark = add_watermark and logo_path.exists()
-        
+
         if use_watermark:
             wm_x = 180
             wm_y = 910
@@ -290,7 +290,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if use_music:
             ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
             fonts_dir = "/app/fonts"
-            
+
             # Base text overlay + ASS subtitles
             if use_watermark:
                 v_chain = f"[0:v]{wm_vf},ass='{ass_escaped}':fontsdir='{fonts_dir}'[v_txt];"
@@ -302,49 +302,66 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             # Music mixing
             a_chain = f"[0:a]volume=1.0[voice];[{1 + logo_input}:a]volume=0.15[music];[voice][music]amix=inputs=2:duration=first[aout]"
-            
-            cmd = [
-                "ffmpeg", "-y",
-                "-i", str(video_path)
-            ]
-            
+
+            cmd = ["ffmpeg", "-y", "-i", str(video_path)]
+
             if use_watermark:
                 cmd.extend(["-i", str(logo_path)])
-                
-            cmd.extend([
-                "-stream_loop", "-1", "-i", str(music_path),
-                "-filter_complex", v_chain + a_chain,
-                "-map", "[vout]", "-map", "[aout]",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-                "-c:a", "aac", "-b:a", "192k", "-shortest",
-                str(output_path)
-            ])
+
+            cmd.extend(
+                [
+                    "-stream_loop",
+                    "-1",
+                    "-i",
+                    str(music_path),
+                    "-filter_complex",
+                    v_chain + a_chain,
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "[aout]",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    "20",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-shortest",
+                    str(output_path),
+                ]
+            )
         else:
             ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
-            
-            cmd = [
-                "ffmpeg", "-y",
-                "-i", str(video_path)
-            ]
-            
+
+            cmd = ["ffmpeg", "-y", "-i", str(video_path)]
+
             if use_watermark:
                 v_chain = f"{wm_vf},ass='{ass_escaped}':fontsdir=/app/fonts"
                 cmd.extend(["-i", str(logo_path)])
                 filter_complex = f"[0:v]{v_chain}[v_txt];[v_txt][1:v]overlay=x=220:y=921[vout]"
-                cmd.extend([
-                    "-filter_complex", filter_complex,
-                    "-map", "[vout]", "-map", "0:a?",
-                ])
+                cmd.extend(
+                    [
+                        "-filter_complex",
+                        filter_complex,
+                        "-map",
+                        "[vout]",
+                        "-map",
+                        "0:a?",
+                    ]
+                )
             else:
-                cmd.extend([
-                    "-vf", f"ass='{ass_escaped}':fontsdir=/app/fonts",
-                ])
-                
-            cmd.extend([
-                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-                "-c:a", "copy",
-                str(output_path)
-            ])
+                cmd.extend(
+                    [
+                        "-vf",
+                        f"ass='{ass_escaped}':fontsdir=/app/fonts",
+                    ]
+                )
+
+            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "copy", str(output_path)])
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,

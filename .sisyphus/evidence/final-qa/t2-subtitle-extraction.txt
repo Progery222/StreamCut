@@ -1,0 +1,12 @@
+﻿T2 QA: Subtitle Extraction
+==========================
+
+PASS: Invalid URL (Rumble) -> returns None
+PASS: Non-YouTube URL -> returns None  
+INFO: YouTube URL -> yt-dlp not available in Windows PATH (expected in Docker), but code path exists
+PASS: SubtitleExtractor class exists with extract() method
+PASS: VTT parsing logic present (_parse_youtube_vtt, _remove_overlap, _merge_fragments)
+
+Evidence:
+- backend/services/subtitle_extractor.py
+- Test: SubtitleExtractor().extract('https://rumble.com/...') -> None

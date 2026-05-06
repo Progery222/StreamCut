@@ -1,0 +1,48 @@
+Task T2 — YouTube Subtitle Extraction QA Evidence
+==================================================
+
+Date: 2026-04-29
+File: backend/services/subtitle_extractor.py
+
+## 1. Ruff Check
+
+Command: cd backend && python -m ruff check services/subtitle_extractor.py
+Result: All checks passed!
+
+## 2. Import Test
+
+Command: cd backend && $env:OPENAI_API_KEY="dummy"; python -c "from services.subtitle_extractor import SubtitleExtractor; e = SubtitleExtractor(); print('import ok')"
+Result: import ok
+
+## 3. VTT Parsing & Overlap Removal Test
+
+Input VTT with YouTube ASR sliding-window pattern:
+  - Cue 1: "Hello world this is" / "Hello world this is a test"
+  - Cue 2: "this is a test of the" / "emergency broadcast system."
+  - Cue 3 (4s gap): "This is completely new"
+
+Parsed segments:
+  1.0-6.0: "Hello world this is a test emergency broadcast system."
+  10.0-12.0: "This is completely new"
+
+Overlap removal works correctly (suffix/prefix matching).
+Sentence merging respects gap > 4s and sentence-end boundaries.
+
+## 4. TranscriptSegment Format
+
+Each segment has:
+  - start: float (seconds)
+  - end: float (seconds)
+  - text: str
+  - words: [] (empty list, as expected for subtitle extraction)
+  - no_speech_prob: 0.0
+
+## 5. yt-dlp Command Used
+
+yt-dlp --write-auto-sub --sub-lang {language} --sub-format vtt --skip-download --no-warnings -o {temp_dir}/sub {url}
+With --cookies yt_cookies.txt if file exists in project root.
+
+## 6. Temp File Cleanup
+
+shutil.rmtree(temp_dir, ignore_errors=True) called in finally block.
+Verified by code review.

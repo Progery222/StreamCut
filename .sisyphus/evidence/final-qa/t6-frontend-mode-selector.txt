@@ -1,0 +1,11 @@
+﻿T6 QA: Frontend Mode Selector
+==============================
+
+PASS: 3 radio buttons exist: shorts (checked by default), posts, both
+PASS: Mode selector container (.mode-selector) exists
+PASS: Posts mode hides video-only settings (8 elements hidden)
+PASS: Shorts mode restores video-only settings visibility
+PASS: collectSettings() includes output_mode field
+PASS: applySettings() restores output_mode from preset
+
+Screenshot: t6-mode-selector.png

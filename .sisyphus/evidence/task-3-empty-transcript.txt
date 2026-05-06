@@ -1,0 +1,19 @@
+Task 3 QA Evidence — Empty Transcript Handling
+================================================
+Date: 2026-04-29
+
+Test:
+  gen = PostGenerator()
+  result = await gen.generate_posts([])
+
+Result:
+  result == []
+
+Log output:
+  "Пустой транскрипт — посты не сгенерированы"
+
+Verification:
+  - No API calls made
+  - No exceptions raised
+  - Returns empty list gracefully
+  - PASS

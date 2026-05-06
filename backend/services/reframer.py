@@ -26,6 +26,7 @@ class SmartReframer:
     def _load_yolo(self):
         if self._yolo_model is None:
             from ultralytics import YOLO
+
             self._yolo_model = YOLO("yolov8n.pt")
         return self._yolo_model
 
@@ -34,6 +35,7 @@ class SmartReframer:
             if self._face_detector is not None:
                 self._face_detector.close()
             import mediapipe as mp
+
             self._face_detector = mp.solutions.face_detection.FaceDetection(
                 model_selection=1, min_detection_confidence=0.5
             )
@@ -51,9 +53,7 @@ class SmartReframer:
                     boxes.append((x1, y1, x2, y2))
         return boxes
 
-    def _detect_faces_mediapipe(
-        self, frame: np.ndarray
-    ) -> List[Tuple[int, int, int, int]]:
+    def _detect_faces_mediapipe(self, frame: np.ndarray) -> List[Tuple[int, int, int, int]]:
         detector = self._load_face_detector()
         if frame is None or frame.size == 0:
             return []
@@ -74,9 +74,7 @@ class SmartReframer:
                 boxes.append((x1, y1, x2, y2))
         return boxes
 
-    def _dominant_x_center(
-        self, boxes: List[Tuple[int, int, int, int]]
-    ) -> Optional[int]:
+    def _dominant_x_center(self, boxes: List[Tuple[int, int, int, int]]) -> Optional[int]:
         if not boxes:
             return None
         areas = [(x2 - x1) * (y2 - y1) for x1, y1, x2, y2 in boxes]
@@ -84,9 +82,7 @@ class SmartReframer:
         x1, _, x2, _ = boxes[largest_idx]
         return (x1 + x2) // 2
 
-    def _smooth_keyframes(
-        self, keyframes: List[CropKeyframe], src_w: int, crop_w: int
-    ) -> List[CropKeyframe]:
+    def _smooth_keyframes(self, keyframes: List[CropKeyframe], src_w: int, crop_w: int) -> List[CropKeyframe]:
         if not keyframes:
             return keyframes
 
@@ -102,17 +98,11 @@ class SmartReframer:
 
         return smoothed
 
-    async def compute_crop_trajectory(
-        self, video_path: Path, src_w: int, src_h: int
-    ) -> List[CropKeyframe]:
+    async def compute_crop_trajectory(self, video_path: Path, src_w: int, src_h: int) -> List[CropKeyframe]:
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None, self._compute_sync, video_path, src_w, src_h
-        )
+        return await loop.run_in_executor(None, self._compute_sync, video_path, src_w, src_h)
 
-    def _compute_sync(
-        self, video_path: Path, src_w: int, src_h: int
-    ) -> List[CropKeyframe]:
+    def _compute_sync(self, video_path: Path, src_w: int, src_h: int) -> List[CropKeyframe]:
         cap = cv2.VideoCapture(str(video_path))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -121,10 +111,7 @@ class SmartReframer:
         crop_w = int(src_h * 9 / 16)
         default_center = src_w // 2
 
-        logger.info(
-            f"Reframer: {total_frames} frames, sample every {sample_interval}, "
-            f"crop_w={crop_w}"
-        )
+        logger.info(f"Reframer: {total_frames} frames, sample every {sample_interval}, crop_w={crop_w}")
 
         keyframes = []
         frame_idx = 0
@@ -229,8 +216,8 @@ class SmartReframer:
                 self._load_face_detector(force_new=True)
                 faces = self._detect_faces_mediapipe(frame)
                 if faces:
-                    largest = max(faces, key=lambda f: (f[2]-f[0]) * (f[3]-f[1]))
-                    face_area = (largest[2]-largest[0]) * (largest[3]-largest[1])
+                    largest = max(faces, key=lambda f: (f[2] - f[0]) * (f[3] - f[1]))
+                    face_area = (largest[2] - largest[0]) * (largest[3] - largest[1])
                     face_ratios.append(face_area / frame_area)
 
             cap.release()

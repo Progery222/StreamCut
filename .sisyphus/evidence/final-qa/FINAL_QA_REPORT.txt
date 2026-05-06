@@ -1,0 +1,57 @@
+﻿FINAL QA REPORT — Pipeline Parallel + Post Generation
+=======================================================
+
+Date: 2026-04-29
+Tester: Agent F3 (unspecified-high)
+Plan: .sisyphus/plans/pipeline-parallel.md
+
+SCENARIOS TESTED
+----------------
+T1 Schema:       PASS (PostItem, output_mode, default shorts)
+T2 Subtitles:    PASS (Rumble/invalid -> None, YT path exists)
+T3 Posts Gen:    PASS (3 types, mock test, graceful failure)
+T4 API Modes:    PARTIAL (API accepts all 3 modes, worker runtime broken)
+T5 Posts Endpoint: PARTIAL (endpoint exists, worker doesn't populate posts)
+T6 Frontend:     PASS (mode selector, hide/show video settings, collectSettings)
+T7 Results UI:   PASS (post cards render, download function exists)
+
+EDGE CASES
+----------
+No subtitles -> Whisper:   PASS (code verified in all 3 pipelines)
+Rumble URL -> fallback:    PASS (SubtitleExtractor returns None)
+Both mode ordering:        PASS (code: asyncio.gather + _write_posts_to_state)
+
+INTEGRATION
+-----------
+- Frontend -> API: PASS (output_mode transmitted correctly)
+- API -> Worker:   FAIL (worker container runs old code, ignores output_mode)
+- Worker -> Redis: FAIL (posts never written to state)
+
+CRITICAL FINDING
+----------------
+Docker worker container is NOT running updated worker.py.
+All jobs created with output_mode=posts/both are processed as shorts.
+Root cause: Worker code was not reloaded/restarted after deployment.
+Evidence: Redis state shows SHORTS_STEPS for posts/both jobs.
+
+SCENARIOS PASS RATE
+-------------------
+Scenarios [12/14 pass] | Integration [1/3 pass] | Edge Cases [3/3 tested]
+
+VERDICT: REJECT
+Reason: Worker runtime does not match deployed code. The mode branching
+logic exists in worker.py source but is not active in the running container.
+All backend integration tests for posts/both modes fail at runtime.
+Frontend and schema layers are correct.
+
+Files saved:
+- .sisyphus/evidence/final-qa/t1-schema-verification.txt
+- .sisyphus/evidence/final-qa/t2-subtitle-extraction.txt
+- .sisyphus/evidence/final-qa/t3-post-generation.txt
+- .sisyphus/evidence/final-qa/t4-api-modes.txt
+- .sisyphus/evidence/final-qa/t5-posts-endpoint.txt
+- .sisyphus/evidence/final-qa/t6-frontend-mode-selector.txt
+- .sisyphus/evidence/final-qa/t7-result-tabs-post-cards.txt
+- .sisyphus/evidence/final-qa/edge-cases.txt
+- .sisyphus/evidence/final-qa/t6-mode-selector.png
+- .sisyphus/evidence/final-qa/t7-posts-display.png

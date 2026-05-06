@@ -1,0 +1,18 @@
+TASK: T1 — Add output_mode, PostItem model, and posts field to backend/models/schemas.py
+DATE: 2026-04-29
+
+VERIFICATION: pytest
+COMMAND: python -m pytest tests/ -v
+RESULT: 12 passed in 0.33s
+
+VERIFICATION: ruff check
+COMMAND: python -m ruff check backend/models/schemas.py
+RESULT: UP042 Class JobStatus inherits from both `str` and `enum.Enum` (pre-existing, NOT modified per instructions)
+
+CHANGES MADE:
+- Added OutputMode = Literal["shorts", "posts", "both"]
+- Added output_mode: OutputMode = "shorts" to CreateJobRequest
+- Added output_mode: OutputMode = "shorts" to CreateBatchRequest
+- Added PostItem model with type, content, char_count, platform, moment_title
+- Added posts: list[PostItem] | None = None to JobResponse
+- No existing models or fields were modified or removed

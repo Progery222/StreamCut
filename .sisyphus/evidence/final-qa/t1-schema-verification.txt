@@ -1,0 +1,12 @@
+﻿T1 QA: Schema Verification
+==========================
+
+PASS: PostItem model exists with fields: type, content, char_count, platform, moment_title
+PASS: CreateJobRequest has output_mode: Literal['shorts', 'posts', 'both'] = 'shorts'
+PASS: CreateBatchRequest has output_mode with same default
+PASS: JobResponse has posts: list[PostItem] | None = None
+PASS: Default output_mode = 'shorts' (backward compatible)
+
+Evidence:
+- backend/models/schemas.py lines 8, 38, 55, 71-76, 86
+- Python import test: from models.schemas import PostItem, CreateJobRequest; r = CreateJobRequest(url='test'); print(r.output_mode) -> 'shorts'
