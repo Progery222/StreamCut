@@ -141,7 +141,13 @@ class MomentAnalyzer:
             self.client = None  # Gemini uses its own SDK
             logger.info("Анализатор: Gemini 2.0 Flash")
         else:
-            self.client = AsyncOpenAI(api_key=settings.openai_api_key)
+            import httpx
+
+            self.client = AsyncOpenAI(
+                api_key=settings.openai_api_key,
+                timeout=httpx.Timeout(300.0, connect=30.0),
+                max_retries=3,
+            )
             logger.info("Анализатор: OpenAI GPT-4o-mini")
 
     @staticmethod

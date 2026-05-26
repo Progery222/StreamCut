@@ -1258,6 +1258,250 @@ function loadPreset() {
     .catch(() => {});
 }
 
+// === Local folder mode ===
+
+let currentInputMode = "url";
+let localVideos = [];
+let localRoots = { input_root: "", output_root: "" };
+
+const LS_SOURCE_KEY = "streamcut.local.source_dir";
+const LS_OUTPUT_KEY = "streamcut.local.output_dir";
+
+function switchInputMode(mode) {
+  currentInputMode = mode;
+  document.getElementById("mode-tab-url").classList.toggle("active", mode === "url");
+  document.getElementById("mode-tab-local").classList.toggle("active", mode === "local");
+  document.getElementById("url-input-wrap").style.display = mode === "url" ? "" : "none";
+  const urlCount = document.getElementById("url-count-bar");
+  if (urlCount && mode !== "url") urlCount.style.display = "none";
+  document.getElementById("local-folder-wrap").style.display = mode === "local" ? "" : "none";
+  if (mode === "local") {
+    if (!localRoots.input_root) loadLocalRoots();
+    if (localVideos.length === 0) loadLocalVideos();
+  }
+}
+
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+async function loadLocalRoots() {
+  try {
+    const res = await fetch(`${API_BASE}/local-roots`, { headers: authHeaders() });
+    if (!res.ok) return;
+    localRoots = await res.json();
+    const inEl = document.getElementById("source-root-hint");
+    const outEl = document.getElementById("output-root-hint");
+    if (inEl) inEl.textContent = `Корень: ${localRoots.input_root} (read-only)`;
+    if (outEl) {
+      const w = localRoots.output_root_writable ? "" : " — ⚠ нет доступа на запись";
+      outEl.textContent = `Корень: ${localRoots.output_root}${w}`;
+    }
+  } catch (e) {
+    console.error("loadLocalRoots", e);
+  }
+
+  // restore from localStorage
+  const savedSource = localStorage.getItem(LS_SOURCE_KEY);
+  const savedOutput = localStorage.getItem(LS_OUTPUT_KEY);
+  if (savedSource !== null) document.getElementById("source-dir-input").value = savedSource;
+  if (savedOutput !== null) document.getElementById("output-dir-input").value = savedOutput;
+}
+
+async function browseFolders(which) {
+  const inputId = which === "input" ? "source-dir-input" : "output-dir-input";
+  const suggestId = which === "input" ? "source-folder-suggestions" : "output-folder-suggestions";
+  const subpath = document.getElementById(inputId).value.trim();
+  const target = document.getElementById(suggestId);
+  target.style.display = "block";
+  target.innerHTML = '<div class="local-folder-empty">Загрузка...</div>';
+  try {
+    const url = `${API_BASE}/local-folders?root=${which}&subpath=${encodeURIComponent(subpath)}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.status }));
+      target.innerHTML = `<div class="local-folder-empty local-folder-error">${err.detail}</div>`;
+      return;
+    }
+    const data = await res.json();
+    if (data.error) {
+      target.innerHTML = `<div class="local-folder-empty local-folder-error">${data.error}</div>`;
+      return;
+    }
+    if (!data.folders || data.folders.length === 0) {
+      target.innerHTML = '<div class="local-folder-empty">Подпапок нет.</div>';
+      return;
+    }
+    target.innerHTML = "";
+    if (subpath) {
+      const up = document.createElement("button");
+      up.className = "local-folder-chip";
+      up.textContent = "⬆ Вверх";
+      up.onclick = () => {
+        const parts = subpath.split("/").filter(Boolean);
+        parts.pop();
+        const parent = parts.join("/");
+        document.getElementById(inputId).value = parent;
+        localStorage.setItem(which === "input" ? LS_SOURCE_KEY : LS_OUTPUT_KEY, parent);
+        browseFolders(which);
+      };
+      target.appendChild(up);
+    }
+    data.folders.forEach(name => {
+      const btn = document.createElement("button");
+      btn.className = "local-folder-chip";
+      btn.textContent = `📁 ${name}`;
+      btn.onclick = () => {
+        const next = subpath ? `${subpath}/${name}` : name;
+        document.getElementById(inputId).value = next;
+        localStorage.setItem(which === "input" ? LS_SOURCE_KEY : LS_OUTPUT_KEY, next);
+        browseFolders(which);
+        if (which === "input") loadLocalVideos();
+      };
+      target.appendChild(btn);
+    });
+  } catch (e) {
+    target.innerHTML = `<div class="local-folder-empty local-folder-error">${e.message}</div>`;
+  }
+}
+
+async function loadLocalVideos() {
+  const list = document.getElementById("local-folder-list");
+  const subpath = document.getElementById("source-dir-input").value.trim();
+  localStorage.setItem(LS_SOURCE_KEY, subpath);
+  const outVal = document.getElementById("output-dir-input").value.trim();
+  localStorage.setItem(LS_OUTPUT_KEY, outVal);
+  list.innerHTML = '<div class="local-folder-empty">Загрузка...</div>';
+  try {
+    const url = `${API_BASE}/local-videos?subpath=${encodeURIComponent(subpath)}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "Ошибка загрузки" }));
+      list.innerHTML = `<div class="local-folder-empty local-folder-error">${err.detail || res.status}</div>`;
+      return;
+    }
+    localVideos = await res.json();
+    renderLocalVideos();
+  } catch (e) {
+    list.innerHTML = `<div class="local-folder-empty local-folder-error">${e.message}</div>`;
+  }
+}
+
+function renderLocalVideos() {
+  const list = document.getElementById("local-folder-list");
+  const hint = document.getElementById("files-counter-hint");
+  if (hint) hint.textContent = `${localVideos.length} ${localVideos.length === 1 ? "файл" : "файлов"}`;
+  if (localVideos.length === 0) {
+    list.innerHTML = '<div class="local-folder-empty">В этой папке нет видео. Положи файлы или открой другую подпапку.</div>';
+    updateLocalCounter();
+    return;
+  }
+  list.innerHTML = "";
+  localVideos.forEach((v, i) => {
+    const row = document.createElement("label");
+    row.className = "local-file-row";
+    const displayName = v.filename.split("/").pop();
+    const inSub = v.filename.includes("/");
+    row.innerHTML = `
+      <input type="checkbox" class="local-file-check" data-index="${i}" onchange="updateLocalCounter()" />
+      <span class="local-file-name">${inSub ? `<span class="local-file-path">${v.filename.split("/").slice(0, -1).join("/")}/</span>` : ""}${displayName}</span>
+      <span class="local-file-meta">${formatBytes(v.size_bytes)}</span>
+    `;
+    list.appendChild(row);
+  });
+  updateLocalCounter();
+}
+
+function toggleLocalSelectAll() {
+  const checks = document.querySelectorAll(".local-file-check");
+  const allSelected = checks.length > 0 && Array.from(checks).every(c => c.checked);
+  checks.forEach(c => { c.checked = !allSelected; });
+  document.getElementById("local-select-all-btn").textContent = allSelected ? "Выбрать все" : "Снять выделение";
+  updateLocalCounter();
+}
+
+function updateLocalCounter() {
+  const checks = document.querySelectorAll(".local-file-check");
+  const selected = Array.from(checks).filter(c => c.checked).length;
+  document.getElementById("local-folder-counter").textContent = `${selected} выбрано из ${checks.length}`;
+  document.getElementById("local-submit-btn").disabled = selected === 0;
+  if (checks.length > 0) {
+    document.getElementById("local-select-all-btn").textContent =
+      selected === checks.length ? "Снять выделение" : "Выбрать все";
+  }
+}
+
+async function submitLocalBatch() {
+  const checks = document.querySelectorAll(".local-file-check");
+  const filenames = Array.from(checks)
+    .filter(c => c.checked)
+    .map(c => {
+      const v = localVideos[parseInt(c.dataset.index)];
+      const subpath = document.getElementById("source-dir-input").value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      // server expects path relative to source_dir; v.filename is relative to input_root
+      if (subpath && v.filename.startsWith(subpath + "/")) return v.filename.slice(subpath.length + 1);
+      return v.filename;
+    });
+  if (filenames.length === 0) return;
+  if (filenames.length > 50) {
+    showError("Максимум 50 файлов за раз. Сними часть и попробуй снова.");
+    return;
+  }
+
+  const sourceDir = document.getElementById("source-dir-input").value.trim() || null;
+  const outputDir = document.getElementById("output-dir-input").value.trim() || null;
+  localStorage.setItem(LS_SOURCE_KEY, sourceDir || "");
+  localStorage.setItem(LS_OUTPUT_KEY, outputDir || "");
+
+  const btn = document.getElementById("local-submit-btn");
+  btn.disabled = true;
+  startTime = Date.now();
+
+  document.getElementById("input-section").style.display = "none";
+  document.getElementById("batch-progress-section").style.display = "block";
+  document.getElementById("results-section").style.display = "none";
+  document.getElementById("error-section").style.display = "none";
+
+  const s = collectSettings();
+  try {
+    const res = await fetch(`${API_BASE}/jobs/local-batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({
+        filenames,
+        source_dir: sourceDir,
+        output_dir: outputDir,
+        language: s.language,
+        max_shorts: s.max_shorts,
+        caption_style: s.caption_style,
+        reframe_mode: s.reframe_mode,
+        add_music: s.add_music,
+        footage_layout: s.footage_layout || "footage_bottom",
+        footage_category: s.footage_category,
+        caption_position: s.caption_position,
+        add_watermark: s.add_watermark,
+        output_mode: s.output_mode,
+        min_duration: 15,
+        max_duration: 60,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || "Ошибка создания локального батча");
+    }
+    const batch = await res.json();
+    currentBatchId = batch.batch_id;
+    renderBatchJobs(batch.jobs);
+    startBatchPolling(currentBatchId);
+  } catch (e) {
+    showError(e.message);
+    btn.disabled = false;
+  }
+}
+
 function savePresetDialog() {
   const name = prompt("Имя пресета:");
   if (!name) return;

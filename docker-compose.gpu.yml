@@ -11,6 +11,7 @@ services:
     volumes:
       - ./storage:/app/storage
       - ./backend:/app
+      - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
     depends_on:
       - redis
     deploy:

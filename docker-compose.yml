@@ -19,11 +19,19 @@ services:
     dns:
       - 8.8.8.8
       - 8.8.4.4
+      - 1.1.1.1
     extra_hosts:
       - "host.docker.internal:host-gateway"
+      # Workaround: Docker Desktop DNS forwarder периодически ломается на Windows/WSL2.
+      # Cloudflare/CDN IPs стабильны, TLS SNI разруливает hostname.
+      - "api.openai.com:172.66.0.243"
+      - "api.groq.com:104.18.38.236"
+      - "api.anthropic.com:160.79.104.10"
     volumes:
       - ./storage:/app/storage
       - ./backend:/app
+      - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
+      - ${LOCAL_OUTPUT_DIR:-./storage/processed}:/local_output:rw
     depends_on:
       - redis
     healthcheck:
@@ -43,11 +51,17 @@ services:
     dns:
       - 8.8.8.8
       - 8.8.4.4
+      - 1.1.1.1
     extra_hosts:
       - "host.docker.internal:host-gateway"
+      - "api.openai.com:172.66.0.243"
+      - "api.groq.com:104.18.38.236"
+      - "api.anthropic.com:160.79.104.10"
     volumes:
       - ./storage:/app/storage
       - ./backend:/app
+      - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
+      - ${LOCAL_OUTPUT_DIR:-./storage/processed}:/local_output:rw
     depends_on:
       - redis
     command: celery -A worker worker --beat --loglevel=info --concurrency=2
@@ -56,7 +70,7 @@ services:
     image: nginx:alpine
     restart: always
     ports:
-      - "80:80"
+      - "${NGINX_HOST_PORT:-8080}:80"
     volumes:
       - ./frontend:/usr/share/nginx/html:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro

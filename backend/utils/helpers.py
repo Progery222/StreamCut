@@ -2,6 +2,8 @@ import hashlib
 import re
 from pathlib import Path
 
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+
 
 def safe_filename(text: str, max_length: int = 50) -> str:
     safe = re.sub(r"[^\w\s\-]", "", text, flags=re.UNICODE)

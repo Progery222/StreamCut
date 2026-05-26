@@ -6,7 +6,7 @@
   <title>StreamCUT — AI Video Shorts</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 
@@ -54,6 +54,10 @@
       <p class="hero-sub">AI сам находит лучшие моменты, добавляет субтитры и кадрирует</p>
 
       <div class="input-card">
+        <div class="input-mode-tabs">
+          <button class="input-mode-tab active" id="mode-tab-url" onclick="switchInputMode('url')">🔗 Ссылки</button>
+          <button class="input-mode-tab" id="mode-tab-local" onclick="switchInputMode('local')">📁 Локальная папка</button>
+        </div>
         <div class="url-input-wrap" id="url-input-wrap">
           <div class="input-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -72,6 +76,51 @@
         <div class="url-count-bar" id="url-count-bar" style="display:none">
           <span class="url-count-badge" id="url-count-badge"></span>
           <span class="url-count-hint">Каждая ссылка обработается параллельно</span>
+        </div>
+
+        <!-- Local folder mode -->
+        <div class="local-folder-wrap" id="local-folder-wrap" style="display:none">
+          <div class="local-path-row">
+            <label class="local-path-label">📥 Папка с видео (источник)</label>
+            <div class="local-path-controls">
+              <input type="text" id="source-dir-input" class="local-path-input" placeholder="(корень LOCAL_VIDEO_DIR)" />
+              <button class="btn-sm" onclick="browseFolders('input')" title="Показать подпапки">📂 Обзор</button>
+              <button class="btn-sm" onclick="loadLocalVideos()" title="Сканировать">🔄 Сканировать</button>
+            </div>
+            <div class="local-path-hint" id="source-root-hint">Корень: загрузка...</div>
+            <div class="local-folder-suggestions" id="source-folder-suggestions" style="display:none"></div>
+          </div>
+
+          <div class="local-path-row">
+            <label class="local-path-label">📤 Папка для нарезок (куда сохранять)</label>
+            <div class="local-path-controls">
+              <input type="text" id="output-dir-input" class="local-path-input" placeholder="(по умолчанию: storage/processed)" />
+              <button class="btn-sm" onclick="browseFolders('output')" title="Показать подпапки">📂 Обзор</button>
+            </div>
+            <div class="local-path-hint" id="output-root-hint">Корень: загрузка...</div>
+            <div class="local-folder-suggestions" id="output-folder-suggestions" style="display:none"></div>
+          </div>
+
+          <div class="local-folder-header">
+            <div class="local-folder-info">
+              <span class="local-folder-title">Найденные видео</span>
+              <span class="local-folder-hint" id="files-counter-hint">— нажми «Сканировать»</span>
+            </div>
+            <div class="local-folder-actions">
+              <button class="btn-sm" onclick="toggleLocalSelectAll()" id="local-select-all-btn">Выбрать все</button>
+            </div>
+          </div>
+          <div class="local-folder-list" id="local-folder-list">
+            <div class="local-folder-empty">Укажи папку выше и нажми «Сканировать».</div>
+          </div>
+          <div class="local-folder-submit">
+            <span class="local-folder-counter" id="local-folder-counter">0 выбрано</span>
+            <button id="local-submit-btn" class="btn-primary" onclick="submitLocalBatch()" disabled>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>Обработать папку</span>
+            </button>
+          </div>
+          <p class="local-folder-note">Видео обрабатываются по одному. Для каждого создаётся отдельная подпапка по имени файла. Пути — относительно примонтированных корней (см. <code>LOCAL_VIDEO_DIR</code> и <code>LOCAL_OUTPUT_DIR</code> в <code>.env</code>).</p>
         </div>
 
         <!-- Settings -->

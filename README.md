@@ -11,6 +11,7 @@ Supports YouTube, Rutube, VK Video, Rumble, Dailymotion, and 1000+ sites via yt-
 - **6 Caption Styles** — Karaoke (word-level highlight), Neon Glow, Bold, Default, Highlight, Minimal
 - **B-Roll Footage System** — overlay gameplay/satisfying footage in background, top, or bottom layouts with session-aware dedup
 - **Batch Processing** — process up to 50 URLs in one request
+- **Local Folder Mode** — point at a folder on disk (no download), files are processed sequentially with per-video output folders
 - **Background Music** — auto-mix upbeat, calm, or motivation tracks
 - **Direct Publishing** — upload to YouTube and TikTok via OAuth2
 - **Transcript Caching** — Redis-backed cache avoids re-transcribing the same video
@@ -39,6 +40,24 @@ docker-compose up -d
 ```
 
 Open http://localhost in your browser.
+
+### Local Folder Mode (process files from disk, no download)
+
+1. Set `LOCAL_VIDEO_DIR` in `.env` to the host folder with your videos:
+   ```
+   # Windows
+   LOCAL_VIDEO_DIR=C:/streams
+   # Linux/macOS
+   LOCAL_VIDEO_DIR=/home/user/streams
+   ```
+2. Prepare the footage library (one-time, required if you want B-roll overlays):
+   ```bash
+   docker compose run --rm worker python -m scripts.prepare_footage --source-dir storage/adhd_cut --category gameplay
+   ```
+3. `docker compose up -d --build`
+4. Open the UI, switch to the **📁 Локальная папка** tab, pick files, hit **Обработать папку**.
+
+Outputs land in `storage/processed/<safe_filename(source_stem)>/` — one folder per source video. Files are processed strictly one at a time; URL jobs can still run in parallel. The source files are never modified or deleted (the mount is `:ro`).
 
 ### Local Development
 

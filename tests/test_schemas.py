@@ -1,8 +1,10 @@
 import pytest
 from models.schemas import (
     CreateJobRequest,
+    CreateLocalBatchRequest,
     JobResponse,
     JobStatus,
+    LocalVideoInfo,
     VideoMoment,
     WordTimestamp,
 )
@@ -42,3 +44,36 @@ def test_video_moment_score_required():
 def test_word_timestamp():
     w = WordTimestamp(word="hello", start=0.0, end=0.5)
     assert w.word == "hello"
+
+
+def test_local_batch_defaults():
+    req = CreateLocalBatchRequest(filenames=["stream.mp4"])
+    assert req.max_shorts == 5
+    assert req.footage_layout == "footage_bottom"
+    assert req.add_watermark is True
+    assert req.output_mode == "shorts"
+
+
+def test_local_batch_rejects_empty_filenames():
+    with pytest.raises(ValidationError):
+        CreateLocalBatchRequest(filenames=[])
+
+
+def test_local_batch_rejects_too_many_files():
+    with pytest.raises(ValidationError):
+        CreateLocalBatchRequest(filenames=[f"f{i}.mp4" for i in range(51)])
+
+
+def test_local_batch_accepts_max_shorts_zero():
+    req = CreateLocalBatchRequest(filenames=["a.mp4"], max_shorts=0)
+    assert req.max_shorts == 0
+
+
+def test_local_batch_rejects_negative_max_shorts():
+    with pytest.raises(ValidationError):
+        CreateLocalBatchRequest(filenames=["a.mp4"], max_shorts=-1)
+
+
+def test_local_video_info_roundtrip():
+    info = LocalVideoInfo(filename="a.mp4", size_bytes=1024, modified_at="2026-05-25T00:00:00+00:00")
+    assert info.size_bytes == 1024

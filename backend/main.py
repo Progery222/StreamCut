@@ -1,6 +1,11 @@
+import hashlib
 import json
 import logging
+import os
+import time
 import uuid
+from datetime import UTC, datetime
+from pathlib import Path
 
 import redis as redis_lib
 from auth import get_current_user
@@ -9,12 +14,21 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from models.schemas import BatchResponse, CreateBatchRequest, CreateJobRequest, JobResponse, JobStatus
+from models.schemas import (
+    BatchResponse,
+    CreateBatchRequest,
+    CreateJobRequest,
+    CreateLocalBatchRequest,
+    JobResponse,
+    JobStatus,
+    LocalVideoInfo,
+)
 from routers.auth import router as auth_router
 from routers.oauth import router as oauth_router
 from routers.posts import router as posts_router
 from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
+from utils.helpers import VIDEO_EXTENSIONS, safe_filename
 from worker import celery_app, update_job_state
 
 logging.basicConfig(level=logging.INFO)
@@ -214,6 +228,210 @@ async def get_batch(batch_id: str, username: str = Depends(get_current_user)):
     done = sum(1 for j in jobs if j.status in (JobStatus.DONE, JobStatus.ERROR))
     total = len(jobs)
     return {"batch_id": batch_id, "jobs": jobs, "total": total, "completed": done}
+
+
+def _resolve_under_root(root: Path, subpath: str | None) -> Path:
+    """Resolve `subpath` (forward-slash relative path) under `root`, rejecting traversal."""
+    root_abs = root.resolve()
+    if not subpath:
+        return root_abs
+    sub = subpath.replace("\\", "/").strip("/")
+    if not sub:
+        return root_abs
+    candidate = (root_abs / sub).resolve()
+    if not candidate.is_relative_to(root_abs):
+        raise HTTPException(status_code=400, detail=f"Путь выходит за пределы корня: {subpath!r}")
+    return candidate
+
+
+@app.get("/local-roots")
+async def list_local_roots(_: str = Depends(get_current_user)):
+    """Tell the frontend which mounted roots exist and where they are on the host."""
+    return {
+        "input_root": str(settings.local_videos_path),
+        "input_root_writable": False,
+        "output_root": str(settings.local_output_path),
+        "output_root_writable": settings.local_output_path.exists() and os.access(settings.local_output_path, os.W_OK),
+    }
+
+
+@app.get("/local-folders")
+async def list_local_folders(root: str = "input", subpath: str = "", _: str = Depends(get_current_user)):
+    """List subdirectories (one level) inside the selected mounted root."""
+    if root not in ("input", "output"):
+        raise HTTPException(status_code=400, detail="root must be 'input' or 'output'")
+    root_path = settings.local_videos_path if root == "input" else settings.local_output_path
+    if not root_path.exists():
+        return {
+            "subpath": subpath,
+            "folders": [],
+            "error": f"Корень {root_path} не существует (volume не примонтирован)",
+        }
+    target = _resolve_under_root(root_path, subpath)
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail=f"Папка не найдена: {subpath}")
+    folders = []
+    try:
+        for entry in target.iterdir():
+            if entry.is_dir():
+                folders.append(entry.name)
+    except PermissionError as e:
+        raise HTTPException(status_code=500, detail=f"Нет доступа: {e}") from e
+    folders.sort()
+    return {"subpath": subpath, "folders": folders}
+
+
+@app.get("/local-videos", response_model=list[LocalVideoInfo])
+async def list_local_videos(subpath: str = "", _: str = Depends(get_current_user)):
+    """List video files inside the mounted local-videos directory, optionally inside a subfolder."""
+    root = settings.local_videos_path
+    if not root.exists():
+        return []
+    if not os.access(root, os.R_OK):
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Папка {root} существует, но недоступна для чтения процессом backend. "
+                "Проверь права доступа (UID контейнера vs владелец папки на хосте)."
+            ),
+        )
+
+    target = _resolve_under_root(root, subpath)
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail=f"Папка не найдена: {subpath}")
+
+    cutoff = time.time() - 5  # skip files still being written
+    items: list[LocalVideoInfo] = []
+    for entry in target.iterdir():
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        stat = entry.stat()
+        if stat.st_mtime > cutoff:
+            continue
+        rel = entry.relative_to(root.resolve()).as_posix()
+        items.append(
+            LocalVideoInfo(
+                filename=rel,
+                size_bytes=stat.st_size,
+                modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+            )
+        )
+    items.sort(key=lambda i: i.modified_at, reverse=True)
+    return items
+
+
+@app.post("/jobs/local-batch", response_model=BatchResponse)
+async def create_local_batch(request: CreateLocalBatchRequest, username: str = Depends(get_current_user)):
+    input_root = settings.local_videos_path.resolve()
+    if not input_root.exists():
+        raise HTTPException(
+            status_code=400,
+            detail=f"Корень источников не существует: {input_root}. Проверь LOCAL_VIDEO_DIR в .env.",
+        )
+
+    source_base = _resolve_under_root(input_root, request.source_dir)
+    if not source_base.is_dir():
+        raise HTTPException(status_code=400, detail=f"Папка-источник не найдена: {request.source_dir or '/'}")
+
+    output_root: Path
+    if request.output_dir is not None:
+        output_root_base = settings.local_output_path.resolve()
+        if not output_root_base.exists():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Корень output не существует: {output_root_base}. Проверь LOCAL_OUTPUT_DIR в .env.",
+            )
+        output_root = _resolve_under_root(output_root_base, request.output_dir)
+        output_root.mkdir(parents=True, exist_ok=True)
+        if not os.access(output_root, os.W_OK):
+            raise HTTPException(status_code=500, detail=f"Папка для нарезок недоступна для записи: {output_root}")
+    else:
+        output_root = settings.processed_path.resolve()
+
+    resolved: list[tuple[str, Path]] = []
+    for raw_name in request.filenames:
+        if not raw_name:
+            raise HTTPException(status_code=400, detail="Пустое имя файла")
+        candidate = (source_base / raw_name.replace("\\", "/")).resolve()
+        if not candidate.is_relative_to(input_root):
+            raise HTTPException(status_code=400, detail=f"Путь выходит за пределы корня: {raw_name!r}")
+        if not candidate.is_file():
+            raise HTTPException(status_code=404, detail=f"Файл не найден: {raw_name}")
+        if candidate.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=400, detail=f"Неподдерживаемое расширение: {raw_name}")
+        resolved.append((raw_name, candidate))
+
+    used_folder_names: set[str] = set()
+    file_plan: list[tuple[str, Path, str]] = []
+    for raw_name, path in resolved:
+        base = safe_filename(path.stem)
+        folder = base
+        if folder in used_folder_names:
+            suffix = hashlib.md5(raw_name.encode("utf-8")).hexdigest()[:4]
+            folder = f"{base}_{suffix}"
+        used_folder_names.add(folder)
+        file_plan.append((raw_name, path, folder))
+
+    batch_id = str(uuid.uuid4())
+
+    base_options = {
+        "language": request.language,
+        "max_shorts": request.max_shorts,
+        "min_duration": request.min_duration,
+        "max_duration": request.max_duration,
+        "caption_style": request.caption_style,
+        "reframe_mode": request.reframe_mode,
+        "add_music": request.add_music,
+        "footage_layout": request.footage_layout,
+        "footage_category": request.footage_category,
+        "caption_position": request.caption_position,
+        "add_watermark": request.add_watermark,
+        "output_mode": request.output_mode,
+        "post_footer": request.post_footer,
+        "username": username,
+        "skip_download": True,
+        "local_batch_id": batch_id,
+        "output_root": str(output_root),
+    }
+
+    jobs = []
+    for raw_name, path, folder in file_plan:
+        job_id = str(uuid.uuid4())
+        update_job_state(job_id, "pending", 0, f"В очереди локального батча: {raw_name}")
+        redis_client.set(f"job:{job_id}:owner", username)
+        redis_client.sadd(f"batch:{batch_id}", job_id)
+        redis_client.set(f"job:{job_id}:batch", batch_id)
+
+        options = {
+            **base_options,
+            "video_path": str(path),
+            "output_folder_name": folder,
+            "source_filename": raw_name,
+        }
+
+        celery_app.send_task(
+            "process_video",
+            args=[job_id, str(path), options],
+            task_id=job_id,
+        )
+
+        jobs.append(
+            JobResponse(
+                job_id=job_id,
+                status=JobStatus.PENDING,
+                message=f"В очереди: {raw_name}",
+                progress=0,
+                video_title=raw_name,
+                post_collection_id=None,
+            )
+        )
+
+    redis_client.setex(f"batch:{batch_id}:owner", 86400, username)
+    logger.info(f"Local batch {batch_id}: {len(jobs)} files from {username}")
+
+    return BatchResponse(batch_id=batch_id, jobs=jobs, total=len(jobs))
 
 
 @app.get("/jobs", response_model=list[JobResponse])

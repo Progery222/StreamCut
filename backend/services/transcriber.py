@@ -3,10 +3,14 @@ import logging
 import math
 from pathlib import Path
 
+import httpx
 import redis as redis_lib
 from config import settings
 from models.schemas import TranscriptSegment, WordTimestamp
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
+
+_HTTP_TIMEOUT = httpx.Timeout(300.0, connect=30.0)
+_TRANSIENT_ERRORS = (APITimeoutError, APIConnectionError, httpx.TimeoutException, httpx.ConnectError)
 
 logger = logging.getLogger(__name__)
 
@@ -27,18 +31,28 @@ class AudioTranscriber:
             self.client = AsyncOpenAI(
                 api_key=settings.groq_api_key,
                 base_url="https://api.groq.com/openai/v1",
+                timeout=_HTTP_TIMEOUT,
+                max_retries=3,
             )
             self.model_name = "whisper-large-v3"
             logger.info("Транскрипция: Groq Whisper large-v3")
         else:
-            self.client = AsyncOpenAI(api_key=settings.openai_api_key)
+            self.client = AsyncOpenAI(
+                api_key=settings.openai_api_key,
+                timeout=_HTTP_TIMEOUT,
+                max_retries=3,
+            )
             self.model_name = "whisper-1"
             logger.info("Транскрипция: OpenAI Whisper")
 
         # Fallback на OpenAI если Groq rate limit
         self._has_openai_fallback = self.provider == "groq" and settings.openai_api_key
         if self._has_openai_fallback:
-            self._fallback_client = AsyncOpenAI(api_key=settings.openai_api_key)
+            self._fallback_client = AsyncOpenAI(
+                api_key=settings.openai_api_key,
+                timeout=_HTTP_TIMEOUT,
+                max_retries=3,
+            )
             self._fallback_model = "whisper-1"
 
         self._transcribe_semaphore = asyncio.Semaphore(3)
@@ -97,8 +111,8 @@ class AudioTranscriber:
         return output_path
 
     async def _call_whisper(self, chunk_path: Path, lang: str = None):
-        """Вызов Whisper API с retry и fallback на OpenAI при rate limit."""
-        # Попытки через основной провайдер (Groq)
+        """Вызов Whisper API с retry на rate limit И сетевые таймауты, fallback на OpenAI."""
+        last_exc: Exception | None = None
         for attempt in range(3):
             with open(chunk_path, "rb") as f:
                 kwargs = {
@@ -111,7 +125,15 @@ class AudioTranscriber:
                     kwargs["language"] = lang
                 try:
                     return await self.client.audio.transcriptions.create(**kwargs)
+                except _TRANSIENT_ERRORS as e:
+                    last_exc = e
+                    wait = 10 * (attempt + 1)
+                    logger.warning(
+                        f"Сетевая ошибка ({self.provider}): {type(e).__name__}, retry {attempt + 1}/3 через {wait}с"
+                    )
+                    await asyncio.sleep(wait)
                 except Exception as e:
+                    last_exc = e
                     if "429" in str(e) or "rate" in str(e).lower():
                         wait = 15 * (attempt + 1)
                         logger.warning(f"Rate limit ({self.provider}), retry {attempt + 1}/3 через {wait}с")
@@ -119,21 +141,31 @@ class AudioTranscriber:
                     else:
                         raise
 
-        # Fallback на OpenAI
+        # Fallback на OpenAI (rate limit или повторные таймауты Groq)
         if self._has_openai_fallback:
-            logger.warning("Groq rate limit исчерпан, fallback на OpenAI Whisper")
-            with open(chunk_path, "rb") as f:
-                kwargs = {
-                    "model": self._fallback_model,
-                    "file": f,
-                    "response_format": "verbose_json",
-                    "timestamp_granularities": ["segment", "word"],
-                }
-                if lang:
-                    kwargs["language"] = lang
-                return await self._fallback_client.audio.transcriptions.create(**kwargs)
+            logger.warning(
+                f"Groq исчерпал попытки ({type(last_exc).__name__ if last_exc else 'unknown'}), "
+                f"fallback на OpenAI Whisper"
+            )
+            for attempt in range(3):
+                with open(chunk_path, "rb") as f:
+                    kwargs = {
+                        "model": self._fallback_model,
+                        "file": f,
+                        "response_format": "verbose_json",
+                        "timestamp_granularities": ["segment", "word"],
+                    }
+                    if lang:
+                        kwargs["language"] = lang
+                    try:
+                        return await self._fallback_client.audio.transcriptions.create(**kwargs)
+                    except _TRANSIENT_ERRORS as e:
+                        last_exc = e
+                        wait = 10 * (attempt + 1)
+                        logger.warning(f"OpenAI Whisper таймаут, retry {attempt + 1}/3 через {wait}с")
+                        await asyncio.sleep(wait)
 
-        raise RuntimeError("Whisper API: rate limit, fallback недоступен")
+        raise RuntimeError(f"Whisper API недоступен после всех попыток: {last_exc}")
 
     async def _acquire_lock(self, job_id: str = ""):
         """Ждём пока другая транскрипция не закончится."""
@@ -253,7 +285,7 @@ class AudioTranscriber:
             for i in range(num_chunks):
                 chunk_start = i * CHUNK_DURATION_SEC
                 chunk_dur = min(CHUNK_DURATION_SEC, total_duration - chunk_start)
-                chunk_path = video_path.parent / f"{video_path.stem}_chunk_{i}.mp3"
+                chunk_path = settings.temp_path / f"{video_path.stem}_chunk_{i}.mp3"
                 await self._extract_audio_chunk(video_path, chunk_path, chunk_start, chunk_dur)
                 chunk_paths.append((chunk_path, chunk_start, chunk_dur))
                 logger.info(f"Чанк {i + 1}/{num_chunks} извлечён: {chunk_start:.0f}s-{chunk_start + chunk_dur:.0f}s")
