@@ -36,9 +36,9 @@ YouTube Subtitles Downloader & Cleaner
 --------------------------------------
 """
 
-import subprocess
 import os
 import re
+import subprocess
 import sys
 
 # ============================================================
@@ -218,7 +218,7 @@ def download_and_convert(video_id, video_title):
             print(f"  [NO SUBS] {safe_title}")
             return False
 
-        with open(vtt_file, "r", encoding="utf-8", errors="replace") as f:
+        with open(vtt_file, encoding="utf-8", errors="replace") as f:
             vtt_content = f.read()
 
         os.remove(vtt_file)
@@ -252,11 +252,11 @@ def main():
         print(f"ERROR: {VIDEO_LIST_FILE} not found.")
         print("Generate it with:")
         print(f"  yt-dlp --cookies {COOKIES_FILE} --flat-playlist \\")
-        print(f'    --print "%(id)s %(title)s" \\')
+        print('    --print "%(id)s %(title)s" \\')
         print(f'    "https://www.youtube.com/@CHANNEL/streams" > {VIDEO_LIST_FILE}')
         sys.exit(1)
 
-    with open(VIDEO_LIST_FILE, "r", encoding="utf-8") as f:
+    with open(VIDEO_LIST_FILE, encoding="utf-8") as f:
         lines = f.readlines()
 
     videos = []

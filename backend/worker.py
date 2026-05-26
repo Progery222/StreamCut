@@ -37,7 +37,7 @@ celery_app.conf.update(
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],
-    result_expires=86400,
+    result_expires=settings.celery_result_expires_seconds,
     worker_prefetch_multiplier=1,
     beat_schedule={
         "cleanup-old-files": {
@@ -130,7 +130,7 @@ def update_job_state(job_id: str, status: str, progress: int, message: str, **kw
         "message": message,
         **kwargs,
     })
-    _redis.setex(key, 86400, json.dumps(data))
+    _redis.setex(key, settings.job_state_ttl_seconds, json.dumps(data))
 
 
 def _write_posts_to_state(job_id: str, posts: list[PostItem]):
@@ -141,7 +141,7 @@ def _write_posts_to_state(job_id: str, posts: list[PostItem]):
     else:
         data = {}
     data["posts"] = [p.model_dump() for p in posts]
-    _redis.setex(key, 86400, json.dumps(data))
+    _redis.setex(key, settings.job_state_ttl_seconds, json.dumps(data))
 
 
 def _write_video_title_to_state(job_id: str, video_title: str | None):
@@ -152,7 +152,7 @@ def _write_video_title_to_state(job_id: str, video_title: str | None):
     else:
         data = {}
     data["video_title"] = video_title
-    _redis.setex(key, 86400, json.dumps(data))
+    _redis.setex(key, settings.job_state_ttl_seconds, json.dumps(data))
 
 
 def _save_posts_collection(job_id: str, username: str, posts: list[PostItem]) -> str:

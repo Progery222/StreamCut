@@ -1,7 +1,8 @@
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from config import settings
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 FootageLayout = Literal["none", "background", "footage_top", "footage_bottom"]
 CaptionPosition = Literal["auto", "fixed_bottom"]
@@ -21,11 +22,11 @@ class JobStatus(str, Enum):
 
 
 class CreateJobRequest(BaseModel):
-    url: str
+    url: str = Field(min_length=1, max_length=settings.request_max_url_length)
     language: str | None = "auto"
-    max_shorts: int | None = 5
-    min_duration: int | None = 15
-    max_duration: int | None = 60
+    max_shorts: int | None = Field(default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit)
+    min_duration: int | None = Field(default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds)
+    max_duration: int | None = Field(default=settings.max_short_duration, ge=1, le=settings.request_max_duration_seconds)
     caption_style: str | None = "default"
     reframe_mode: str | None = "center"
     add_music: str | None = "none"  # none, upbeat, calm, motivation
@@ -38,20 +39,27 @@ class CreateJobRequest(BaseModel):
     output_mode: OutputMode = "shorts"
     post_footer: str | None = None
 
-    @field_validator("max_shorts")
+    @field_validator("url")
     @classmethod
-    def validate_max_shorts(cls, v: int | None) -> int | None:
-        if v is not None and v < 0:
-            raise ValueError("max_shorts must be >= 0")
+    def validate_url(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("url must not be empty")
         return v
+
+    @model_validator(mode="after")
+    def validate_duration_window(self) -> "CreateJobRequest":
+        if self.min_duration is not None and self.max_duration is not None and self.min_duration > self.max_duration:
+            raise ValueError("min_duration must be <= max_duration")
+        return self
 
 
 class CreateBatchRequest(BaseModel):
-    urls: list[str]
+    urls: list[str] = Field(min_length=1, max_length=settings.request_max_batch_urls)
     language: str | None = "auto"
-    max_shorts: int | None = 5
-    min_duration: int | None = 15
-    max_duration: int | None = 60
+    max_shorts: int | None = Field(default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit)
+    min_duration: int | None = Field(default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds)
+    max_duration: int | None = Field(default=settings.max_short_duration, ge=1, le=settings.request_max_duration_seconds)
     caption_style: str | None = "default"
     reframe_mode: str | None = "center"
     add_music: str | None = "none"
@@ -63,12 +71,21 @@ class CreateBatchRequest(BaseModel):
     output_mode: OutputMode = "shorts"
     post_footer: str | None = None
 
-    @field_validator("max_shorts")
+    @field_validator("urls")
     @classmethod
-    def validate_max_shorts(cls, v: int | None) -> int | None:
-        if v is not None and v < 0:
-            raise ValueError("max_shorts must be >= 0")
-        return v
+    def validate_urls(cls, v: list[str]) -> list[str]:
+        urls = [url.strip() for url in v if url and url.strip()]
+        if not urls:
+            raise ValueError("urls must contain at least one non-empty URL")
+        if any(len(url) > settings.request_max_url_length for url in urls):
+            raise ValueError(f"each URL must be at most {settings.request_max_url_length} characters")
+        return urls
+
+    @model_validator(mode="after")
+    def validate_duration_window(self) -> "CreateBatchRequest":
+        if self.min_duration is not None and self.max_duration is not None and self.min_duration > self.max_duration:
+            raise ValueError("min_duration must be <= max_duration")
+        return self
 
 
 class BatchResponse(BaseModel):
@@ -151,5 +168,5 @@ class PostCollectionSummary(BaseModel):
 class PostSearchQuery(BaseModel):
     search: str | None = None
     platform: str | None = None
-    limit: int = 20
-    offset: int = 0
+    limit: int = Field(default=settings.posts_default_limit, ge=1, le=settings.posts_max_limit)
+    offset: int = Field(default=0, ge=0)

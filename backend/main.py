@@ -1,6 +1,4 @@
-import json
 import logging
-import uuid
 
 import redis as redis_lib
 from auth import get_current_user
@@ -9,34 +7,46 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from models.schemas import BatchResponse, CreateBatchRequest, CreateJobRequest, JobResponse, JobStatus
+from models.schemas import BatchResponse, CreateBatchRequest, CreateJobRequest, JobResponse
 from routers.auth import router as auth_router
-from routers.oauth import router as oauth_router
 from routers.posts import router as posts_router
 from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
-from worker import celery_app, update_job_state
+from services.jobs import JobService
+from worker import celery_app
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
-    title="VideoShorts AI",
-    description="Автоматическая нарезка видео на шортсы",
+    title="StreamCut API",
+    description="API для нарезки длинных видео на шортсы, генерации постов, отслеживания задач, пресетов и подключений к платформам публикации.",
     version="1.0.0",
+    openapi_tags=[
+        {"name": "Проверка", "description": "Проверка состояния сервиса и быстрые операционные метрики."},
+        {"name": "Авторизация", "description": "Регистрация, вход и профиль текущего пользователя."},
+        {"name": "Задачи", "description": "Задачи обработки видео, статусы и готовые файлы."},
+        {"name": "Пакетная обработка", "description": "Пакетная обработка нескольких видео."},
+        {"name": "Посты", "description": "Сохранённые коллекции AI-постов для соцсетей."},
+        {"name": "Пресеты", "description": "Пользовательские пресеты настроек обработки."},
+        {"name": "Футажи", "description": "Категории подготовленных B-roll футажей."},
+        {"name": "Видео", "description": "Получение информации об исходном видео."},
+    ],
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.include_router(auth_router, prefix="/auth", tags=["auth"])
-app.include_router(oauth_router, prefix="/auth", tags=["oauth"])
-app.include_router(posts_router, prefix="/posts", tags=["posts"])
-app.include_router(presets_router, prefix="/presets", tags=["presets"])
+app.include_router(auth_router, prefix="/auth", tags=["Авторизация"])
+app.include_router(posts_router, prefix="/posts", tags=["Посты"])
+app.include_router(presets_router, prefix="/presets", tags=["Пресеты"])
 
 app.mount(
     "/storage",
@@ -45,227 +55,99 @@ app.mount(
 )
 
 redis_client = redis_lib.from_url(settings.redis_url)
+job_service = JobService(redis_client, celery_app)
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    tags=["Проверка"],
+    summary="Проверить состояние сервиса",
+    description="Проверяет доступность backend и Redis. Возвращает статус сервиса и версию API.",
+)
 async def health():
+    redis_client.ping()
     return {"status": "ok", "version": "1.0.0"}
 
 
-@app.get("/footage/categories")
+@app.get(
+    "/footage/categories",
+    tags=["Футажи"],
+    summary="Получить категории футажей",
+    description="Возвращает список доступных категорий B-roll футажей из подготовленной библиотеки.",
+)
 async def footage_categories():
     """Return the list of available footage categories from the prepared library."""
     lib = FootageLibrary(settings.footage_library_path).load()
     return {"categories": lib.list_categories()}
 
 
-@app.get("/jobs/active-count")
+@app.get(
+    "/jobs/active-count",
+    tags=["Проверка"],
+    summary="Посчитать активные задачи",
+    description="Возвращает количество задач, которые ещё не завершены и не упали с ошибкой.",
+)
 async def active_jobs_count():
     """Public endpoint for dashboard health monitoring (no auth required)."""
-    count = 0
-    for key in redis_client.scan_iter("job:*:state"):
-        raw = redis_client.get(key)
-        if raw:
-            data = json.loads(raw)
-            if data.get("status") not in ("done", "error"):
-                count += 1
-    return {"count": count}
+    return {"count": job_service.count_active_jobs()}
 
 
-@app.post("/jobs", response_model=JobResponse)
+@app.post(
+    "/jobs",
+    response_model=JobResponse,
+    tags=["Задачи"],
+    summary="Создать задачу обработки",
+    description="Создаёт задачу обработки одного видео по ссылке. Требует авторизацию Bearer token.",
+)
 async def create_job(request: CreateJobRequest, username: str = Depends(get_current_user)):
-    job_id = str(uuid.uuid4())
-
-    logger.info(f"Новая задача: {job_id} для {request.url} от {username}")
-
-    update_job_state(job_id, "pending", 0, "Задача создана, ожидает обработки")
-    redis_client.set(f"job:{job_id}:owner", username)
-
-    celery_app.send_task(
-        "process_video",
-        args=[
-            job_id,
-            request.url,
-            {
-                "language": request.language,
-                "max_shorts": request.max_shorts,
-                "min_duration": request.min_duration,
-                "max_duration": request.max_duration,
-                "caption_style": request.caption_style,
-                "reframe_mode": request.reframe_mode,
-                "add_music": request.add_music,
-                "footage_layout": request.footage_layout,
-                "footage_category": request.footage_category,
-                "caption_position": request.caption_position,
-                "add_watermark": request.add_watermark,
-                "srt_timecodes": request.srt_timecodes,
-                "publish_targets": request.publish_targets,
-                "output_mode": request.output_mode,
-                "post_footer": request.post_footer,
-                "username": username,
-            },
-        ],
-        task_id=job_id,
-    )
-
-    return JobResponse(
-        job_id=job_id,
-        status=JobStatus.PENDING,
-        message="Задача создана",
-        progress=0,
-        video_title=None,
-        post_collection_id=None,
-    )
+    response = job_service.create_job(request, username)
+    logger.info("job_created job_id=%s username=%s url=%s", response.job_id, username, request.url)
+    return response
 
 
-@app.post("/batch", response_model=BatchResponse)
+@app.post(
+    "/batch",
+    response_model=BatchResponse,
+    tags=["Пакетная обработка"],
+    summary="Создать пакет задач",
+    description="Создаёт несколько задач обработки из списка ссылок. Требует авторизацию Bearer token.",
+)
 async def create_batch(request: CreateBatchRequest, username: str = Depends(get_current_user)):
-    if not request.urls:
-        raise HTTPException(status_code=400, detail="Список ссылок пуст")
-    if len(request.urls) > 50:
-        raise HTTPException(status_code=400, detail="Максимум 50 ссылок за раз")
-
-    batch_id = str(uuid.uuid4())
-    jobs = []
-
-    options = {
-        "language": request.language,
-        "max_shorts": request.max_shorts,
-        "min_duration": request.min_duration,
-        "max_duration": request.max_duration,
-        "caption_style": request.caption_style,
-        "reframe_mode": request.reframe_mode,
-        "add_music": request.add_music,
-        "footage_layout": request.footage_layout,
-        "footage_category": request.footage_category,
-        "caption_position": request.caption_position,
-        "add_watermark": request.add_watermark,
-        "publish_targets": request.publish_targets,
-        "output_mode": request.output_mode,
-        "post_footer": request.post_footer,
-        "username": username,
-    }
-
-    for url in request.urls:
-        url = url.strip()
-        if not url:
-            continue
-        job_id = str(uuid.uuid4())
-        update_job_state(job_id, "pending", 0, "В очереди")
-        redis_client.set(f"job:{job_id}:owner", username)
-        redis_client.sadd(f"batch:{batch_id}", job_id)
-        redis_client.set(f"job:{job_id}:batch", batch_id)
-
-        celery_app.send_task(
-            "process_video",
-            args=[job_id, url, options],
-            task_id=job_id,
-        )
-
-        jobs.append(
-            JobResponse(
-                job_id=job_id,
-                status=JobStatus.PENDING,
-                message=f"В очереди: {url[:60]}",
-                progress=0,
-                video_title=None,
-                post_collection_id=None,
-            )
-        )
-
-    redis_client.setex(f"batch:{batch_id}:owner", 86400, username)
-    logger.info(f"Batch {batch_id}: {len(jobs)} задач от {username}")
-
-    return BatchResponse(batch_id=batch_id, jobs=jobs, total=len(jobs))
+    response = job_service.create_batch(request, username)
+    logger.info("batch_created batch_id=%s jobs=%s username=%s", response.batch_id, response.total, username)
+    return response
 
 
-@app.get("/batch/{batch_id}")
+@app.get(
+    "/batch/{batch_id}",
+    tags=["Пакетная обработка"],
+    summary="Получить статус пакета",
+    description="Возвращает задачи внутри пакета, их статусы и количество завершённых обработок.",
+)
 async def get_batch(batch_id: str, username: str = Depends(get_current_user)):
-    owner = redis_client.get(f"batch:{batch_id}:owner")
-    if owner and owner.decode() != username:
-        raise HTTPException(status_code=403, detail="Нет доступа")
-
-    job_ids = redis_client.smembers(f"batch:{batch_id}")
-    if not job_ids:
-        raise HTTPException(status_code=404, detail="Batch не найден")
-
-    jobs = []
-    for jid in job_ids:
-        job_id = jid.decode()
-        raw = redis_client.get(f"job:{job_id}:state")
-        if not raw:
-            continue
-        data = json.loads(raw)
-        jobs.append(
-            JobResponse(
-                job_id=job_id,
-                status=JobStatus(data.get("status", "pending")),
-                message=data.get("message", ""),
-                progress=data.get("progress", 0),
-                steps=data.get("steps"),
-                shorts=data.get("shorts"),
-                posts=data.get("posts"),
-                error=data.get("error"),
-                video_title=data.get("video_title"),
-                post_collection_id=data.get("post_collection_id"),
-            )
-        )
-
-    done = sum(1 for j in jobs if j.status in (JobStatus.DONE, JobStatus.ERROR))
-    total = len(jobs)
-    return {"batch_id": batch_id, "jobs": jobs, "total": total, "completed": done}
+    return job_service.get_batch(batch_id, username)
 
 
-@app.get("/jobs", response_model=list[JobResponse])
+@app.get(
+    "/jobs",
+    response_model=list[JobResponse],
+    tags=["Задачи"],
+    summary="Получить список задач",
+    description="Возвращает задачи текущего пользователя по Bearer token. Без токена используются гостевые задачи.",
+)
 async def list_jobs(username: str = Depends(get_current_user)):
-    jobs = []
-    for key in redis_client.scan_iter("job:*:owner"):
-        if redis_client.get(key).decode() == username:
-            job_id = key.decode().split(":")[1]
-            raw = redis_client.get(f"job:{job_id}:state")
-            if raw:
-                data = json.loads(raw)
-                jobs.append(
-                    JobResponse(
-                        job_id=job_id,
-                        status=JobStatus(data.get("status", "pending")),
-                        message=data.get("message", ""),
-                        progress=data.get("progress", 0),
-                        steps=data.get("steps"),
-                        shorts=data.get("shorts"),
-                        posts=data.get("posts"),
-                        error=data.get("error"),
-                        video_title=data.get("video_title"),
-                        post_collection_id=data.get("post_collection_id"),
-                    )
-                )
-    return jobs
+    return job_service.list_user_jobs(username)
 
 
-@app.get("/jobs/{job_id}", response_model=JobResponse)
+@app.get(
+    "/jobs/{job_id}",
+    response_model=JobResponse,
+    tags=["Задачи"],
+    summary="Получить статус задачи",
+    description="Возвращает статус, прогресс, шаги обработки, готовые шортсы, посты и детали ошибки по задаче.",
+)
 async def get_job(job_id: str, username: str = Depends(get_current_user)):
-    owner = redis_client.get(f"job:{job_id}:owner")
-    if owner and owner.decode() != username:
-        raise HTTPException(status_code=403, detail="Нет доступа")
-
-    raw = redis_client.get(f"job:{job_id}:state")
-    if not raw:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-
-    data = json.loads(raw)
-
-    return JobResponse(
-        job_id=job_id,
-        status=JobStatus(data.get("status", "pending")),
-        message=data.get("message", ""),
-        progress=data.get("progress", 0),
-        steps=data.get("steps"),
-        shorts=data.get("shorts"),
-        posts=data.get("posts"),
-        error=data.get("error"),
-        video_title=data.get("video_title"),
-        post_collection_id=data.get("post_collection_id"),
-    )
+    return job_service.get_job(job_id, username)
 
 
 _TYPE_EMOJIS = {
@@ -280,17 +162,15 @@ _PLATFORM_LABELS = {
 }
 
 
-@app.get("/jobs/{job_id}/posts-txt")
+@app.get(
+    "/jobs/{job_id}/posts-txt",
+    tags=["Задачи"],
+    summary="Скачать посты задачи TXT",
+    description="Скачивает сгенерированные посты для задачи в виде текстового файла.",
+)
 async def download_posts_txt(job_id: str, footer: str = "", username: str = Depends(get_current_user)):
-    owner = redis_client.get(f"job:{job_id}:owner")
-    if owner and owner.decode() != username:
-        raise HTTPException(status_code=403, detail="Нет доступа")
-
-    raw = redis_client.get(f"job:{job_id}:state")
-    if not raw:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-
-    data = json.loads(raw)
+    job_service.ensure_job_owner(job_id, username)
+    data = job_service.get_job_state(job_id)
     posts = data.get("posts")
     if not posts:
         raise HTTPException(status_code=404, detail="Посты не найдены")
@@ -337,11 +217,14 @@ async def download_posts_txt(job_id: str, footer: str = "", username: str = Depe
     )
 
 
-@app.get("/jobs/{job_id}/zip")
+@app.get(
+    "/jobs/{job_id}/zip",
+    tags=["Задачи"],
+    summary="Скачать клипы ZIP",
+    description="Скачивает все готовые MP4-клипы задачи одним ZIP-архивом.",
+)
 async def download_zip(job_id: str, username: str = Depends(get_current_user)):
-    owner = redis_client.get(f"job:{job_id}:owner")
-    if owner and owner.decode() != username:
-        raise HTTPException(status_code=403, detail="Нет доступа")
+    job_service.ensure_job_owner(job_id, username)
 
     import io
     import zipfile
@@ -385,11 +268,14 @@ async def download_zip(job_id: str, username: str = Depends(get_current_user)):
     )
 
 
-@app.delete("/jobs/{job_id}")
+@app.delete(
+    "/jobs/{job_id}",
+    tags=["Задачи"],
+    summary="Удалить задачу",
+    description="Удаляет состояние задачи и сгенерированные файлы из локального или S3-совместимого хранилища.",
+)
 async def delete_job(job_id: str, username: str = Depends(get_current_user)):
-    owner = redis_client.get(f"job:{job_id}:owner")
-    if owner and owner.decode() != username:
-        raise HTTPException(status_code=403, detail="Нет доступа")
+    job_service.ensure_job_owner(job_id, username)
 
     # Delete local files
     job_dir = settings.processed_path / job_id
@@ -409,7 +295,7 @@ async def delete_job(job_id: str, username: str = Depends(get_current_user)):
     return {"message": "Задача удалена"}
 
 
-@app.get("/download-video")
+@app.get("/download-video", include_in_schema=False)
 async def download_video(url: str):
     """Скачивает видео через yt-dlp и отдаёт файл пользователю."""
     import hashlib
@@ -438,7 +324,12 @@ async def download_video(url: str):
         raise HTTPException(status_code=400, detail=str(e)) from None
 
 
-@app.get("/video-info")
+@app.get(
+    "/video-info",
+    tags=["Видео"],
+    summary="Получить информацию о видео",
+    description="Через yt-dlp получает название, длительность, превью и автора исходного видео по ссылке.",
+)
 async def get_video_info(url: str):
     from services.downloader import VideoDownloader
 

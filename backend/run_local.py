@@ -6,8 +6,7 @@ from pathlib import Path
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from worker import _process_video_async, update_job_state, _build_steps
-from config import settings
+from worker import _build_steps, _process_video_async, update_job_state
 
 
 def run_local(

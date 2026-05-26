@@ -1,226 +1,390 @@
 # StreamCUT
 
-AI-powered service that automatically converts long-form videos into short-form vertical clips (Reels / TikTok / YouTube Shorts) with smart reframing, animated subtitles, B-roll footage overlays, and direct publishing.
+StreamCUT is a modular monolith for turning long videos into vertical shorts, social posts, and publish-ready assets. It downloads source videos, transcribes audio, finds strong moments with AI, cuts clips with FFmpeg, adds captions/music/B-roll, stores results, and optionally publishes to YouTube or TikTok.
 
-Supports YouTube, Rutube, VK Video, Rumble, Dailymotion, and 1000+ sites via yt-dlp.
+The app is built as one deployable Docker Compose stack with clearly separated modules: FastAPI for HTTP, Celery for background processing, Redis for queue/state/cache, Nginx for frontend/API proxy, and a vanilla HTML/CSS/JS frontend.
 
 ## Features
 
-- **AI Moment Detection** — GPT-4o-mini / Gemini / Ollama analyzes transcripts to find the most engaging moments
-- **Smart Reframing** — YOLOv8 + MediaPipe track speakers and faces for intelligent vertical cropping
-- **6 Caption Styles** — Karaoke (word-level highlight), Neon Glow, Bold, Default, Highlight, Minimal
-- **B-Roll Footage System** — overlay gameplay/satisfying footage in background, top, or bottom layouts with session-aware dedup
-- **Batch Processing** — process up to 50 URLs in one request
-- **Background Music** — auto-mix upbeat, calm, or motivation tracks
-- **Direct Publishing** — upload to YouTube and TikTok via OAuth2
-- **Transcript Caching** — Redis-backed cache avoids re-transcribing the same video
-- **Auto Cleanup** — Celery Beat removes expired files on schedule
+- AI moment detection with OpenAI, Gemini, or Ollama.
+- Transcription with OpenAI Whisper or Groq Whisper.
+- Vertical reframing with YOLOv8 and MediaPipe.
+- FFmpeg rendering with captions, music, watermark, and optional B-roll footage.
+- Batch processing for many URLs.
+- Saved post collections for Threads/X-style content.
+- OAuth publishing flow for YouTube and TikTok.
+- Redis-backed job state, transcript cache, presets, auth users, and B-roll deduplication.
+- Dockerized local/production setup isolated from other host services.
+
+## Architecture
+
+```txt
+Browser
+  |
+  v
+Nginx :8092
+  |-- static frontend
+  |-- /api/* -> FastAPI :8000
+  |-- /storage/* -> processed files
+
+FastAPI
+  |-- routes/auth/oauth/posts/presets/jobs
+  |-- validates requests with Pydantic
+  |-- enqueues process_video tasks
+  v
+Redis
+  |-- Celery broker/result backend
+  |-- job state, users, presets, caches
+
+Celery Worker
+  |-- yt-dlp download
+  |-- Whisper/Groq transcription
+  |-- LLM analysis/post generation
+  |-- FFmpeg rendering
+  |-- optional publishing
+```
 
 ## Tech Stack
 
 | Layer | Technology |
 |---|---|
-| Backend | Python 3.11, FastAPI, Celery, Redis |
-| AI | OpenAI Whisper / Groq Whisper, GPT-4o-mini / Gemini / Ollama |
+| Backend | Python 3.11, FastAPI, Pydantic |
+| Queue | Celery |
+| State/cache | Redis |
+| AI | OpenAI, Groq, Gemini, Ollama |
 | Video | FFmpeg, yt-dlp, OpenCV, YOLOv8, MediaPipe |
-| Frontend | Vanilla HTML/CSS/JS (no frameworks) |
-| Infra | Docker Compose, Nginx |
-| Storage | Local disk or Cloudflare R2 (S3-compatible) |
+| Frontend | Vanilla HTML/CSS/JS |
+| Proxy | Nginx |
+| Runtime | Docker Compose |
+| Storage | Local disk, MinIO/S3-compatible, Cloudflare R2-compatible |
 
 ## Quick Start
 
-### Docker (recommended)
-
 ```bash
-git clone https://github.com/Progery222/StreamCut.git
-cd StreamCut
-cp .env.example .env    # fill in OPENAI_API_KEY at minimum
-docker-compose up -d
+cd /opt/StreamCut
+cp .env.example .env
+# edit .env and set OPENAI_API_KEY and JWT_SECRET
+docker compose up -d
 ```
 
-Open http://localhost in your browser.
+Open the app:
 
-### Local Development
-
-```bash
-# Terminal 1: Redis
-redis-server
-
-# Terminal 2: Celery Worker
-cd backend && celery -A worker worker --loglevel=info
-
-# Terminal 3: FastAPI Backend
-cd backend && uvicorn main:app --reload --port 8000
-
-# Terminal 4: Frontend
-cd frontend && python -m http.server 3000
+```txt
+http://localhost:8092
 ```
 
-### GPU Support (Nvidia)
+Health checks:
 
 ```bash
-docker-compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+curl http://127.0.0.1:18003/health
+curl http://127.0.0.1:8092/api/health
 ```
+
+Default Compose isolation:
+
+| Service | Container | Host access |
+|---|---|---|
+| Frontend/API proxy | `streamcut-nginx` | `0.0.0.0:8092` |
+| Backend | `streamcut-backend` | `127.0.0.1:18003` |
+| Worker | `streamcut-worker` | internal only |
+| Redis | `streamcut-redis` | internal only |
+| Network | `streamcut_net` | isolated Docker network |
+
+Useful Docker commands:
+
+```bash
+docker compose ps
+docker compose logs -f backend worker nginx redis
+docker compose restart backend worker nginx
+docker compose down
+```
+
+GPU worker overlay:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+## Swagger / OpenAPI
+
+Interactive Swagger UI:
+
+```txt
+http://localhost:8092/api/docs
+```
+
+ReDoc:
+
+```txt
+http://localhost:8092/api/redoc
+```
+
+OpenAPI JSON through nginx:
+
+```txt
+http://localhost:8092/openapi.json
+http://localhost:8092/api/openapi.json
+```
+
+The repository also contains a generated Swagger/OpenAPI spec:
+
+```txt
+docs/openapi.json
+openapi.json
+```
+
+Regenerate it from the running backend:
+
+```bash
+mkdir -p docs
+curl -fsS http://127.0.0.1:18003/openapi.json | python3 -m json.tool > docs/openapi.json
+cp docs/openapi.json openapi.json
+```
+
+The public Swagger schema intentionally excludes internal or risky utility routes such as OAuth callback handlers and direct source-video download helpers. Those functions can exist in the app, but they are not part of the documented public API.
+
+## API Overview
+
+Auth and OAuth:
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/auth/register` | Register a user |
+| `POST` | `/auth/login` | Login and receive JWT token |
+| `GET` | `/auth/me` | Current user |
+| `GET` | `/auth/connections` | YouTube/TikTok connection state |
+| `GET` | `/auth/youtube/connect` | Start YouTube OAuth |
+| `GET` | `/auth/youtube/callback` | YouTube OAuth callback |
+| `DELETE` | `/auth/youtube/disconnect` | Remove YouTube connection |
+| `GET` | `/auth/tiktok/connect` | Start TikTok OAuth |
+| `GET` | `/auth/tiktok/callback` | TikTok OAuth callback |
+| `DELETE` | `/auth/tiktok/disconnect` | Remove TikTok connection |
+
+Jobs and batch:
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/jobs` | Create a video processing job |
+| `GET` | `/jobs` | List current user's jobs |
+| `GET` | `/jobs/active-count` | Public active job count |
+| `GET` | `/jobs/{job_id}` | Get job state/progress/results |
+| `DELETE` | `/jobs/{job_id}` | Delete job state and generated files |
+| `GET` | `/jobs/{job_id}/zip` | Download generated clips as ZIP |
+| `GET` | `/jobs/{job_id}/posts-txt` | Download generated posts as TXT |
+| `POST` | `/batch` | Create multiple jobs |
+| `GET` | `/batch/{batch_id}` | Get batch progress |
+
+Posts and presets:
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/posts` | List saved post collections |
+| `GET` | `/posts/{collection_id}` | Get saved post collection |
+| `DELETE` | `/posts/{collection_id}` | Delete saved post collection |
+| `GET` | `/posts/{collection_id}/download` | Download collection as TXT |
+| `GET` | `/presets` | List user presets |
+| `POST` | `/presets` | Save user preset |
+| `DELETE` | `/presets/{name}` | Delete user preset |
+
+Core utilities:
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Backend and Redis health |
+| `GET` | `/video-info?url=...` | Read remote video metadata |
+| `GET` | `/download-video?url=...` | Download source video |
+| `GET` | `/footage/categories` | List prepared B-roll categories |
+
+Authentication uses a bearer token:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Example login:
+
+```bash
+curl -X POST http://127.0.0.1:8092/api/auth/login \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "username=demo&password=secret123"
+```
+
+Example job:
+
+```bash
+curl -X POST http://127.0.0.1:8092/api/jobs \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://youtube.com/watch?v=...",
+    "language": "auto",
+    "max_shorts": 5,
+    "min_duration": 15,
+    "max_duration": 60,
+    "caption_style": "default",
+    "output_mode": "shorts"
+  }'
+```
+
+## Environment
+
+Copy `.env.example` to `.env`. Never commit real `.env` files.
+
+Required for normal AI processing:
+
+| Variable | Required | Description |
+|---|---|---|
+| `OPENAI_API_KEY` | Yes | OpenAI key for Whisper/OpenAI analysis |
+| `JWT_SECRET` | Yes | JWT signing secret, must be changed in production |
+| `REDIS_URL` | Yes | Redis connection string; Compose uses `redis://redis:6379/0` |
+| `STORAGE_PATH` | Yes | Container path for storage, default `/app/storage` |
+
+Common runtime settings:
+
+| Variable | Default | Description |
+|---|---|---|
+| `APP_ENV` | `local` | `local`, `development`, `staging`, `production` |
+| `APP_BASE_URL` | `http://localhost:8092` | Public URL used for OAuth callbacks |
+| `CORS_ORIGINS` | `*` | Comma-separated CORS origins |
+| `LOG_LEVEL` | `INFO` | Python log level |
+| `STREAMCUT_HTTP_PORT` | `8092` | Host port for Nginx |
+| `STREAMCUT_BACKEND_HOST_PORT` | `18003` | Local-only backend debug port |
+| `CELERY_CONCURRENCY` | `2` | Worker process count |
+| `MAX_VIDEO_DURATION` | `3600` | Download guard in seconds |
+| `MAX_SHORTS` | `7` | Default generation limit |
+| `MIN_SHORT_DURATION` | `15` | Default min clip length |
+| `MAX_SHORT_DURATION` | `60` | Default max clip length |
+| `JOB_STATE_TTL_SECONDS` | `86400` | Redis job state lifetime |
+| `PRESET_TTL_SECONDS` | `7776000` | Redis preset lifetime |
+
+Optional integrations:
+
+| Variable | Description |
+|---|---|
+| `GROQ_API_KEY` | Enables Groq transcription when `TRANSCRIPTION_PROVIDER=groq` |
+| `GEMINI_API_KEY` | Enables Gemini analysis when `ANALYZER_PROVIDER=gemini` |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Local Ollama analysis settings |
+| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | YouTube OAuth publishing |
+| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | TikTok OAuth publishing |
+| `OAUTH_ENCRYPTION_KEY` | Fernet key for stored OAuth tokens |
+| `MINIO_*` | MinIO/S3-compatible storage |
+| `R2_*` | Cloudflare R2-compatible storage |
 
 ## Project Structure
 
-```
+```txt
 backend/
-  main.py                  # FastAPI application & REST endpoints
-  worker.py                # Celery worker — full video processing pipeline
-  config.py                # Settings from .env (Pydantic)
-  auth.py                  # JWT authentication
-  models/schemas.py        # Pydantic request/response models
-  services/
-    downloader.py          # yt-dlp video downloader
-    transcriber.py         # Whisper API / Groq transcription
-    analyzer.py            # LLM moment detection (GPT / Gemini / Ollama)
-    cutter.py              # FFmpeg clip extraction & footage compositing
-    caption_renderer.py    # ASS subtitle generation & burn-in
-    reframer.py            # YOLOv8 + MediaPipe smart cropping
-    footage_library.py     # B-roll footage selector with Redis dedup
-    publisher.py           # YouTube & TikTok upload via OAuth2
-    storage.py             # Local disk / Cloudflare R2 abstraction
-  scripts/
-    prepare_footage.py     # CLI: slice raw videos into footage chunks
-  routers/
-    auth.py                # /auth/* endpoints
-    oauth.py               # YouTube & TikTok OAuth2 flows
+  main.py                  FastAPI app and top-level routes
+  worker.py                Celery video processing pipeline
+  config.py                Pydantic settings from env
+  auth.py                  JWT/password auth helpers
+  models/schemas.py        Pydantic request/response schemas
+  routers/                 Auth, OAuth, posts, presets
+  services/                Application services and infrastructure adapters
+    jobs.py                Job/batch use cases and Redis state access
+    downloader.py          yt-dlp integration
+    transcriber.py         Whisper/Groq transcription
+    analyzer.py            LLM moment detection
+    post_generator.py      Social post generation
+    cutter.py              FFmpeg clipping/compositing
+    caption_renderer.py    Subtitle/music/watermark rendering
+    reframer.py            Smart vertical crop
+    footage_library.py     Prepared B-roll selector
+    publisher.py           YouTube/TikTok publishing
+    storage.py             Local/S3-compatible storage
 frontend/
-  index.html               # Single-page UI
-  style.css                # Dark theme with glassmorphism
-  app.js                   # All client-side logic
+  index.html
+  app.js
+  style.css
+docs/adr/
+  Architecture Decision Records
+openapi.json
+  Generated OpenAPI/Swagger spec
 ```
 
-## API
+## Processing Flow
 
-### Core
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/health` | Health check |
-| `GET` | `/video-info?url=` | Video metadata (title, duration, thumbnail) |
-| `GET` | `/footage/categories` | Available B-roll footage categories |
-
-### Jobs
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/jobs` | Create a processing job |
-| `GET` | `/jobs` | List user's jobs |
-| `GET` | `/jobs/{id}` | Job status with progress steps |
-| `DELETE` | `/jobs/{id}` | Delete job and files |
-| `GET` | `/jobs/{id}/zip` | Download all shorts as ZIP |
-
-### Batch
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/batch` | Create batch job (up to 50 URLs) |
-| `GET` | `/batch/{id}` | Batch status with per-job breakdown |
-
-### Auth
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/auth/register` | Register new user |
-| `POST` | `/auth/login` | Login, returns JWT token |
-| `GET` | `/auth/me` | Current user info |
-| `GET` | `/auth/connections` | YouTube & TikTok connection status |
-
-## Processing Pipeline
-
-```
-1. Download      — yt-dlp fetches video (best quality up to 1080p)
-2. Transcribe    — Whisper API / Groq with word-level timestamps
-3. Analyze       — LLM detects engaging moments, validates speech density
-4. Cut           — FFmpeg extracts clips at exact timestamps
-5. Reframe       — AI vertical cropping (YOLOv8 person tracking)
-6. Render        — Subtitles + B-roll footage + music compositing
-7. Publish       — Optional upload to YouTube / TikTok
+```txt
+1. User submits URL or batch.
+2. FastAPI validates input and stores pending job state in Redis.
+3. Celery downloads source video with yt-dlp.
+4. Audio is extracted and transcribed.
+5. AI analyzes transcript and returns candidate moments or posts.
+6. FFmpeg cuts clips and renders captions/music/B-roll/watermark.
+7. Results are stored locally or in S3-compatible storage.
+8. Optional publisher uploads clips to YouTube/TikTok.
+9. Frontend polls job state until done/error.
 ```
 
-## Footage System
+## Footage Library
 
-Overlay B-roll footage (gameplay, satisfying videos, etc.) on generated shorts.
+Prepared B-roll footage lives under `STORAGE_PATH/footage_library`.
 
-**Layouts:**
-- `background` — full-screen footage with streamer overlaid (1/3 screen height)
-- `footage_top` — 50/50 split, footage on top, streamer on bottom
-- `footage_bottom` — 50/50 split, streamer on top, footage on bottom
-
-**Preparing footage:**
+Prepare footage:
 
 ```bash
-# Place raw videos in storage/adhd_cut/ with a categories.json manifest
-# Example categories.json: {"minecraft.mp4": "gameplay", "paint_pour.mp4": "paint"}
-
 cd backend
 python -m scripts.prepare_footage --source-dir ../storage/adhd_cut
 ```
 
-This slices videos into 15/20/30/45/60s chunks organized by category and generates `library.json`.
+Expected source manifest example:
 
-## Environment Variables
+```json
+{
+  "minecraft.mp4": "gameplay",
+  "paint_pour.mp4": "paint"
+}
+```
 
-Copy `.env.example` to `.env` and configure:
-
-| Variable | Required | Description |
-|---|---|---|
-| `OPENAI_API_KEY` | Yes | OpenAI API key (for Whisper + GPT analysis) |
-| `REDIS_URL` | Yes | Redis connection URL |
-| `STORAGE_PATH` | Yes | Path for downloads, processed files, temp |
-| `JWT_SECRET` | Yes | Secret key for JWT tokens (change in production!) |
-| `GROQ_API_KEY` | No | Groq API key (faster transcription alternative) |
-| `GEMINI_API_KEY` | No | Google Gemini key (free analysis alternative) |
-| `TRANSCRIPTION_PROVIDER` | No | `openai` (default) or `groq` |
-| `ANALYZER_PROVIDER` | No | `openai` (default), `gemini`, or `ollama` |
-| `OLLAMA_BASE_URL` | No | Ollama endpoint for local LLM analysis |
-| `YOUTUBE_CLIENT_ID/SECRET` | No | YouTube OAuth2 credentials for publishing |
-| `TIKTOK_CLIENT_KEY/SECRET` | No | TikTok OAuth2 credentials for publishing |
-| `R2_*` | No | Cloudflare R2 credentials for cloud storage |
-
-See [.env.example](.env.example) for the full list with defaults.
+The script creates duration buckets and a `library.json` manifest. Runtime selection is session-aware and Redis-backed to avoid repeating the same chunks too often.
 
 ## Development
 
+Install dev tools:
+
 ```bash
-# Lint
+python3 -m pip install -r requirements-dev.txt
+```
+
+Run checks:
+
+```bash
 ruff check .
-
-# Format
-ruff format .
-
-# Test
-pytest tests/ -v
+pytest -q
 ```
 
-Configuration in `pyproject.toml` (line-length 120, Python 3.11 target).
+Run locally without Docker:
 
-## Architecture
-
+```bash
+redis-server
+cd backend && celery -A worker worker --loglevel=info
+cd backend && uvicorn main:app --reload --port 8000
+cd frontend && python3 -m http.server 3000
 ```
-                    ┌──────────┐
-    Browser ──────> │  Nginx   │ :80
-                    └────┬─────┘
-                         │
-              ┌──────────┴──────────┐
-              │                     │
-        /api/* │              static │ + /storage/*
-              v                     v
-        ┌──────────┐         ┌──────────┐
-        │ FastAPI  │         │ Frontend │
-        │ :8000    │         │  HTML/JS │
-        └────┬─────┘         └──────────┘
-             │
-             │ Celery task
-             v
-        ┌──────────┐    ┌───────┐
-        │  Worker  │───>│ Redis │
-        │ (FFmpeg, │    │ :6379 │
-        │  AI,     │    └───────┘
-        │  yt-dlp) │
-        └──────────┘
+
+## Deployment Notes
+
+- Keep `.env`, `.env.production`, private keys, and cloud credentials out of Git.
+- Use a strong `JWT_SECRET` in production.
+- Set `APP_BASE_URL` to the externally reachable URL before enabling OAuth callbacks.
+- Keep Redis internal unless you intentionally manage access controls.
+- Use `docker compose logs -f backend worker` to debug processing failures.
+- Generated media should live in mounted storage, not inside the image.
+- The default stack is a modular monolith; split services only when scaling pressure is real.
+
+## Current Verification
+
+```bash
+ruff check .
+pytest -q
+docker compose config
+curl http://127.0.0.1:8092/api/health
+```
+
+Expected health response:
+
+```json
+{"status":"ok","version":"1.0.0"}
 ```
 
 ## License

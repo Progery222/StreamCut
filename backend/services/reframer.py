@@ -2,7 +2,6 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -41,7 +40,7 @@ class SmartReframer:
             )
         return self._face_detector
 
-    def _detect_persons_yolo(self, frame: np.ndarray) -> List[Tuple[int, int, int, int]]:
+    def _detect_persons_yolo(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
         model = self._load_yolo()
         results = model(frame, verbose=False, classes=[0])  # class 0 = person
         boxes = []
@@ -53,7 +52,7 @@ class SmartReframer:
                     boxes.append((x1, y1, x2, y2))
         return boxes
 
-    def _detect_faces_mediapipe(self, frame: np.ndarray) -> List[Tuple[int, int, int, int]]:
+    def _detect_faces_mediapipe(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
         detector = self._load_face_detector()
         if frame is None or frame.size == 0:
             return []
@@ -74,7 +73,7 @@ class SmartReframer:
                 boxes.append((x1, y1, x2, y2))
         return boxes
 
-    def _dominant_x_center(self, boxes: List[Tuple[int, int, int, int]]) -> Optional[int]:
+    def _dominant_x_center(self, boxes: list[tuple[int, int, int, int]]) -> int | None:
         if not boxes:
             return None
         areas = [(x2 - x1) * (y2 - y1) for x1, y1, x2, y2 in boxes]
@@ -82,7 +81,7 @@ class SmartReframer:
         x1, _, x2, _ = boxes[largest_idx]
         return (x1 + x2) // 2
 
-    def _smooth_keyframes(self, keyframes: List[CropKeyframe], src_w: int, crop_w: int) -> List[CropKeyframe]:
+    def _smooth_keyframes(self, keyframes: list[CropKeyframe], src_w: int, crop_w: int) -> list[CropKeyframe]:
         if not keyframes:
             return keyframes
 
@@ -98,11 +97,11 @@ class SmartReframer:
 
         return smoothed
 
-    async def compute_crop_trajectory(self, video_path: Path, src_w: int, src_h: int) -> List[CropKeyframe]:
+    async def compute_crop_trajectory(self, video_path: Path, src_w: int, src_h: int) -> list[CropKeyframe]:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self._compute_sync, video_path, src_w, src_h)
 
-    def _compute_sync(self, video_path: Path, src_w: int, src_h: int) -> List[CropKeyframe]:
+    def _compute_sync(self, video_path: Path, src_w: int, src_h: int) -> list[CropKeyframe]:
         cap = cv2.VideoCapture(str(video_path))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -145,7 +144,7 @@ class SmartReframer:
         logger.info(f"Reframer: {len(smoothed)} keyframes computed")
         return smoothed
 
-    def detect_face_region(self, video_path: Path) -> Optional[Tuple[int, int, int, int]]:
+    def detect_face_region(self, video_path: Path) -> tuple[int, int, int, int] | None:
         """Находит среднюю позицию лица на нескольких кадрах."""
         try:
             return self._detect_face_region_inner(video_path)
@@ -153,7 +152,7 @@ class SmartReframer:
             logger.warning(f"detect_face_region error: {e}")
             return None
 
-    def _detect_face_region_inner(self, video_path: Path) -> Optional[Tuple[int, int, int, int]]:
+    def _detect_face_region_inner(self, video_path: Path) -> tuple[int, int, int, int] | None:
         cap = cv2.VideoCapture(str(video_path))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
@@ -235,7 +234,7 @@ class SmartReframer:
 
     def generate_crop_filter(
         self,
-        keyframes: List[CropKeyframe],
+        keyframes: list[CropKeyframe],
         src_w: int,
         src_h: int,
     ) -> str:

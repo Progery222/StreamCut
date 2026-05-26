@@ -4,7 +4,8 @@
 #
 # This file applies production-specific overrides:
 # - Removes exposed Redis port
-# - Binds backend to localhost only
+# - Binds backend to localhost-only debug port
+# - Publishes nginx on a non-conflicting StreamCut port
 # - Removes development volume mounts
 # - Disables auto-reload
 # - Adds Redis data persistence
@@ -14,28 +15,29 @@
 services:
   redis:
     restart: unless-stopped
-    ports: !override []
     volumes:
-      - redis-data:/data
+      - streamcut_redis_data:/data
     command: redis-server --appendonly yes
 
   backend:
     restart: unless-stopped
     ports: !override
-      - "127.0.0.1:8003:8000"
+      - "${STREAMCUT_BACKEND_BIND:-127.0.0.1}:${STREAMCUT_BACKEND_HOST_PORT:-18003}:${STREAMCUT_BACKEND_CONTAINER_PORT:-8000}"
     volumes: !override
-      - ./storage:/app/storage
-    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+      - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "${STREAMCUT_BACKEND_CONTAINER_PORT:-8000}"]
 
   worker:
     restart: unless-stopped
     build:
       dockerfile: Dockerfile.gpu
     volumes: !override
-      - ./storage:/app/storage
+      - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
 
   nginx:
     restart: unless-stopped
+    ports: !override
+      - "${STREAMCUT_HTTP_BIND:-0.0.0.0}:${STREAMCUT_HTTP_PORT:-8092}:80"
 
 volumes:
-  redis-data:
+  streamcut_redis_data:

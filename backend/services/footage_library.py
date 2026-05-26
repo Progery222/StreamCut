@@ -34,12 +34,14 @@ import logging
 import random
 from pathlib import Path
 
+from config import settings
+
 logger = logging.getLogger(__name__)
 
 MANIFEST_FILENAME = "library.json"
 LIBRARY_VERSION = 2
 SESSION_KEY_PREFIX = "footage:used:session:"
-SESSION_TTL_SECONDS = 86400  # 24h, matches existing job state TTL
+SESSION_TTL_SECONDS = settings.footage_session_ttl_seconds
 
 
 class FootageLibrary:

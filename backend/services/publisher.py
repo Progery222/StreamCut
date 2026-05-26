@@ -1,12 +1,11 @@
 import logging
 from pathlib import Path
 
+from config import settings
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
-
-from config import settings
 
 logger = logging.getLogger(__name__)
 

@@ -1,4 +1,6 @@
-import sys, io, json
+import io
+import json
+import sys
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 sys.path.insert(0, "C:/Projects/StreamCut/backend")

@@ -3,18 +3,18 @@
 Tests both API endpoints (via FastAPI TestClient) and frontend (via Playwright).
 """
 import json
-import sys
 import os
+import sys
 
 # Ensure backend is in path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "backend"))
 
+# Patch config Redis URL BEFORE importing routers
+import config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from redis import Redis
 
-# Patch config Redis URL BEFORE importing routers
-import config
 config.settings.redis_url = "redis://localhost:6379/0"
 
 # Create minimal app with just posts router
@@ -22,6 +22,7 @@ app = FastAPI()
 
 # We need to patch auth to avoid importing heavy deps
 import auth
+
 original_get_current_user = auth.get_current_user
 
 def mock_get_current_user(authorization=None):

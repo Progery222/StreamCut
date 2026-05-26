@@ -125,7 +125,7 @@ def main():
     for f in files:
         add_watermark_to_file(f)
 
-    print(f"\nЗавершено!")
+    print("\nЗавершено!")
 
 
 if __name__ == "__main__":

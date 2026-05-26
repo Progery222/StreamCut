@@ -8,9 +8,16 @@ requires-python = ">=3.11"
 line-length = 120
 target-version = "py311"
 extend-exclude = [
+    ".sisyphus",
     "backend/__pycache__",
     "backend/**/__pycache__",
+    "backend/regenerate_batch.py",
+    "backend/trigger_manual.py",
+    "add_watermark_dc0.py",
+    "qa_*.py",
+    "rumble_subtitles_downloader.py",
     "storage",
+    "youtube_subtitles_downloader.py",
 ]
 
 [tool.ruff.lint]

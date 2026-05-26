@@ -1,10 +1,11 @@
-import yt_dlp
-from yt_dlp.networking.impersonate import ImpersonateTarget
 import asyncio
 import hashlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Optional, Callable
+
+import yt_dlp
+from yt_dlp.networking.impersonate import ImpersonateTarget
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +14,7 @@ class VideoDownloader:
     def __init__(self, output_dir: Path):
         self.output_dir = output_dir
 
-    def _get_ydl_opts(self, job_id: str, progress_callback: Optional[Callable] = None) -> dict:
+    def _get_ydl_opts(self, job_id: str, progress_callback: Callable | None = None) -> dict:
         output_template = str(self.output_dir / f"{job_id}.%(ext)s")
 
         def progress_hook(d):
@@ -48,7 +49,7 @@ class VideoDownloader:
         url: str,
         job_id: str,
         max_duration: int = 3600,
-        progress_callback: Optional[Callable] = None,
+        progress_callback: Callable | None = None,
     ) -> tuple[Path, str | None]:
         loop = asyncio.get_event_loop()
 

@@ -39,4 +39,4 @@ RUN python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"
 
 RUN mkdir -p /app/storage/downloads /app/storage/processed /app/storage/temp
 
-CMD ["celery", "-A", "worker", "worker", "--beat", "--loglevel=info", "--concurrency=2"]
+CMD ["sh", "-c", "celery -A worker worker --beat --loglevel=${CELERY_LOG_LEVEL:-info} --concurrency=${CELERY_CONCURRENCY:-2}"]

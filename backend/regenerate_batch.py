@@ -2,11 +2,11 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+
+from config import settings
 from services.caption_renderer import CaptionRenderer
 from services.cutter import VideoCutter
-from services.reframer import SmartReframer
 from services.transcriber import TranscriptSegment
-from config import settings
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("REGEN")
@@ -28,10 +28,10 @@ async def regenerate_all():
     reframer = None  # center mode by default if not specified
 
     # 3. Load Data
-    with open(shorts_list_path, "r") as f:
+    with open(shorts_list_path) as f:
         shorts = json.load(f)
 
-    with open(transcript_path, "r") as f:
+    with open(transcript_path) as f:
         raw_segments = json.load(f)
         segments = [TranscriptSegment(**s) for s in raw_segments]
 

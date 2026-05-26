@@ -1,5 +1,6 @@
 import pytest
 from models.schemas import (
+    CreateBatchRequest,
     CreateJobRequest,
     JobResponse,
     JobStatus,
@@ -20,6 +21,21 @@ def test_create_job_request_defaults():
 def test_create_job_request_requires_url():
     with pytest.raises(ValidationError):
         CreateJobRequest()
+
+
+def test_create_job_request_rejects_empty_url():
+    with pytest.raises(ValidationError):
+        CreateJobRequest(url="   ")
+
+
+def test_create_job_request_rejects_invalid_duration_window():
+    with pytest.raises(ValidationError):
+        CreateJobRequest(url="https://example.com/video", min_duration=90, max_duration=30)
+
+
+def test_create_batch_request_trims_urls_and_removes_empty_values():
+    req = CreateBatchRequest(urls=[" https://example.com/a ", "", "https://example.com/b"])
+    assert req.urls == ["https://example.com/a", "https://example.com/b"]
 
 
 def test_job_status_values():

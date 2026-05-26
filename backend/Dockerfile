@@ -1,5 +1,8 @@
 FROM python:3.11-slim
 
+ARG STREAMCUT_BACKEND_CONTAINER_PORT=8000
+ENV STREAMCUT_BACKEND_CONTAINER_PORT=${STREAMCUT_BACKEND_CONTAINER_PORT}
+
 RUN apt-get update && apt-get install -y \
     ffmpeg \
     git \
@@ -38,6 +41,6 @@ RUN python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"
 
 RUN mkdir -p /app/storage/downloads /app/storage/processed /app/storage/temp
 
-EXPOSE 8000
+EXPOSE ${STREAMCUT_BACKEND_CONTAINER_PORT}
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${STREAMCUT_BACKEND_CONTAINER_PORT:-8000}"]

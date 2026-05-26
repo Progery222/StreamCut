@@ -13,11 +13,11 @@ logger = logging.getLogger(__name__)
 # Глобальный lock — только одна транскрипция за раз (Groq rate limit)
 _redis = redis_lib.from_url(settings.redis_url)
 TRANSCRIBE_LOCK_KEY = "lock:transcribe"
-TRANSCRIBE_LOCK_TTL = 600  # 10 мин макс
+TRANSCRIBE_LOCK_TTL = settings.transcription_lock_ttl_seconds
 
 # OpenAI Whisper API: макс 25 МБ на файл
 # Нарезаем аудио на 10-минутные чанки (~5-8 МБ каждый)
-CHUNK_DURATION_SEC = 600  # 10 минут (~5-8 МБ, лимит Groq/OpenAI 25 МБ)
+CHUNK_DURATION_SEC = settings.transcription_chunk_duration_seconds
 
 
 class AudioTranscriber:
@@ -26,22 +26,22 @@ class AudioTranscriber:
         if self.provider == "groq" and settings.groq_api_key:
             self.client = AsyncOpenAI(
                 api_key=settings.groq_api_key,
-                base_url="https://api.groq.com/openai/v1",
+                base_url=settings.groq_base_url,
             )
-            self.model_name = "whisper-large-v3"
+            self.model_name = settings.groq_whisper_model
             logger.info("Транскрипция: Groq Whisper large-v3")
         else:
             self.client = AsyncOpenAI(api_key=settings.openai_api_key)
-            self.model_name = "whisper-1"
+            self.model_name = settings.openai_whisper_model
             logger.info("Транскрипция: OpenAI Whisper")
 
         # Fallback на OpenAI если Groq rate limit
         self._has_openai_fallback = self.provider == "groq" and settings.openai_api_key
         if self._has_openai_fallback:
             self._fallback_client = AsyncOpenAI(api_key=settings.openai_api_key)
-            self._fallback_model = "whisper-1"
+            self._fallback_model = settings.openai_whisper_model
 
-        self._transcribe_semaphore = asyncio.Semaphore(3)
+        self._transcribe_semaphore = asyncio.Semaphore(settings.transcription_concurrency)
 
     async def _get_duration(self, path: Path) -> float:
         proc = await asyncio.create_subprocess_exec(

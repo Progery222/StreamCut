@@ -2,6 +2,7 @@ import asyncio
 import logging
 from pathlib import Path
 
+from config import settings
 from models.schemas import TranscriptSegment
 
 logger = logging.getLogger(__name__)
@@ -267,16 +268,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f.write(content)
 
         music_tracks = {
-            "upbeat": Path("/app/music/upbeat.mp3"),
-            "calm": Path("/app/music/calm.mp3"),
-            "motivation": Path("/app/music/motivation.mp3"),
+            "upbeat": Path(settings.music_path) / "upbeat.mp3",
+            "calm": Path(settings.music_path) / "calm.mp3",
+            "motivation": Path(settings.music_path) / "motivation.mp3",
         }
         music_path = music_tracks.get(add_music)
         use_music = music_path is not None and music_path.exists()
         logger.info(f"Render: style={style}, music={add_music}, use={use_music}, watermark={add_watermark}")
 
         # Config for Watermark (professional style: centered logo and text)
-        logo_path = Path("/app/storage/rumble_logo.png")
+        logo_path = Path(settings.watermark_logo_path)
         use_watermark = add_watermark and logo_path.exists()
 
         if use_watermark:
@@ -284,17 +285,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             wm_y = 910
             wm_vf = (
                 f"drawbox=x={wm_x}:y={wm_y}:w=720:h=70:color=black@0.6:t=fill,"
-                f"drawtext=fontfile='/app/fonts/Montserrat-ExtraBold.ttf':text='rumble.com/PhilGodlewski':fontsize=40:fontcolor=white:x=278:y=925"
+                f"drawtext=fontfile='{Path(settings.fonts_path) / 'Montserrat-ExtraBold.ttf'}':"
+                f"text='{settings.watermark_text}':fontsize=40:fontcolor=white:x=278:y=925"
             )
 
         if use_music:
             ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
-            fonts_dir = "/app/fonts"
+            fonts_dir = settings.fonts_path
 
             # Base text overlay + ASS subtitles
             if use_watermark:
                 v_chain = f"[0:v]{wm_vf},ass='{ass_escaped}':fontsdir='{fonts_dir}'[v_txt];"
-                v_chain += f"[v_txt][1:v]overlay=x=220:y=921[vout];"
+                v_chain += "[v_txt][1:v]overlay=x=220:y=921[vout];"
                 logo_input = 1
             else:
                 v_chain = f"[0:v]ass='{ass_escaped}':fontsdir='{fonts_dir}'[vout];"
@@ -336,11 +338,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
         else:
             ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
+            fonts_dir = settings.fonts_path
 
             cmd = ["ffmpeg", "-y", "-i", str(video_path)]
 
             if use_watermark:
-                v_chain = f"{wm_vf},ass='{ass_escaped}':fontsdir=/app/fonts"
+                v_chain = f"{wm_vf},ass='{ass_escaped}':fontsdir={fonts_dir}"
                 cmd.extend(["-i", str(logo_path)])
                 filter_complex = f"[0:v]{v_chain}[v_txt];[v_txt][1:v]overlay=x=220:y=921[vout]"
                 cmd.extend(
@@ -357,7 +360,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 cmd.extend(
                     [
                         "-vf",
-                        f"ass='{ass_escaped}':fontsdir=/app/fonts",
+                        f"ass='{ass_escaped}':fontsdir={fonts_dir}",
                     ]
                 )
 

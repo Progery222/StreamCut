@@ -32,7 +32,12 @@ def _decode(value: bytes | str | None) -> str | None:
     return value
 
 
-@router.get("", response_model=list[PostCollectionSummary])
+@router.get(
+    "",
+    response_model=list[PostCollectionSummary],
+    summary="Получить коллекции постов",
+    description="Возвращает сохранённые коллекции сгенерированных постов текущего пользователя.",
+)
 def list_posts(
     search: str | None = None,
     platform: str | None = None,
@@ -65,7 +70,7 @@ def list_posts(
     if platform:
         collections = [c for c in collections if any(post.get("platform") == platform for post in c.get("posts", []))]
 
-    limit = min(limit, 100)
+    limit = min(limit, settings.posts_max_limit)
     collections = collections[offset : offset + limit]
 
     result = []
@@ -85,7 +90,12 @@ def list_posts(
     return result
 
 
-@router.get("/{collection_id}", response_model=SavedPostCollection)
+@router.get(
+    "/{collection_id}",
+    response_model=SavedPostCollection,
+    summary="Получить коллекцию постов",
+    description="Возвращает одну сохранённую коллекцию постов, принадлежащую текущему пользователю.",
+)
 def get_post_collection(collection_id: str, username: str = Depends(get_current_user)):
     key = f"posts:{username}"
     raw = _redis.hget(key, collection_id)
@@ -104,7 +114,11 @@ def get_post_collection(collection_id: str, username: str = Depends(get_current_
         raise HTTPException(status_code=500, detail="Ошибка чтения коллекции") from None
 
 
-@router.delete("/{collection_id}")
+@router.delete(
+    "/{collection_id}",
+    summary="Удалить коллекцию постов",
+    description="Удаляет выбранную сохранённую коллекцию постов текущего пользователя.",
+)
 def delete_post_collection(collection_id: str, username: str = Depends(get_current_user)):
     key = f"posts:{username}"
     raw = _redis.hget(key, collection_id)
@@ -118,7 +132,11 @@ def delete_post_collection(collection_id: str, username: str = Depends(get_curre
     return {"ok": True}
 
 
-@router.get("/{collection_id}/download")
+@router.get(
+    "/{collection_id}/download",
+    summary="Скачать коллекцию постов",
+    description="Скачивает сохранённую коллекцию постов в виде текстового файла.",
+)
 def download_post_collection(
     collection_id: str,
     username: str = Depends(get_current_user),

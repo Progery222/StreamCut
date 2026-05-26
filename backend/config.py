@@ -4,17 +4,39 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    app_env: str = "local"
+    log_level: str = "INFO"
+    cors_origins: str = "*"
     openai_api_key: str
     redis_url: str = "redis://localhost:6379/0"
     storage_path: str = "/app/storage"
+    music_path: str = "/app/music"
+    fonts_path: str = "/app/fonts"
+    watermark_logo_path: str = "/app/storage/rumble_logo.png"
+    watermark_text: str = "rumble.com/PhilGodlewski"
     max_video_duration: int = 3600
     whisper_model: str = "medium"
     transcription_language: str = "auto"
+    transcription_lock_ttl_seconds: int = 600
+    transcription_chunk_duration_seconds: int = 600
+    transcription_concurrency: int = 3
     max_shorts: int = 7
     min_short_duration: int = 15
     max_short_duration: int = 60
+    request_default_max_shorts: int = 5
+    request_max_shorts_limit: int = 50
+    request_max_batch_urls: int = 50
+    request_max_url_length: int = 4096
+    request_max_duration_seconds: int = 3600
+    posts_default_limit: int = 20
+    posts_max_limit: int = 100
     jwt_secret: str = "change-me-in-production"
     jwt_expire_minutes: int = 1440
+    job_state_ttl_seconds: int = 86400
+    batch_ttl_seconds: int = 86400
+    preset_ttl_seconds: int = 7776000
+    celery_result_expires_seconds: int = 86400
+    footage_session_ttl_seconds: int = 86400
     youtube_client_id: str = ""
     youtube_client_secret: str = ""
     tiktok_client_key: str = ""
@@ -32,6 +54,9 @@ class Settings(BaseSettings):
     analyzer_gemini_model: str = "gemini-2.0-flash"
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "gemma4"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_whisper_model: str = "whisper-large-v3"
+    openai_whisper_model: str = "whisper-1"
     r2_endpoint: str = ""
     r2_access_key_id: str = ""
     r2_secret_access_key: str = ""
@@ -46,6 +71,14 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+
+    def model_post_init(self, __context: object) -> None:
+        if self.app_env.lower() == "production" and self.jwt_secret == "change-me-in-production":
+            raise ValueError("JWT_SECRET must be changed in production")
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def downloads_path(self) -> Path:

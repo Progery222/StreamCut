@@ -2,14 +2,24 @@ services:
   worker:
     build:
       context: ./backend
-      dockerfile: Dockerfile
-    restart: always
-    env_file: .env
+      dockerfile: Dockerfile.gpu
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.production
+        required: false
+    environment:
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8092}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
+      CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-2}
+      CELERY_LOG_LEVEL: ${CELERY_LOG_LEVEL:-info}
     dns:
       - 8.8.8.8
       - 8.8.4.4
     volumes:
-      - ./storage:/app/storage
+      - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
       - ./backend:/app
     depends_on:
       - redis
@@ -20,4 +30,4 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    command: celery -A worker worker --beat --loglevel=info --concurrency=2
+    command: celery -A worker worker --beat --loglevel=${CELERY_LOG_LEVEL:-info} --concurrency=${CELERY_CONCURRENCY:-2}

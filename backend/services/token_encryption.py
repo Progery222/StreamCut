@@ -1,6 +1,7 @@
 import json
-from cryptography.fernet import Fernet
+
 from config import settings
+from cryptography.fernet import Fernet
 
 
 def _get_fernet() -> Fernet:

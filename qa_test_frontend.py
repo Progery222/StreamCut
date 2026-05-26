@@ -1,16 +1,17 @@
 """Playwright QA script for posts-improvements frontend."""
-import sys
 import os
+import sys
 
 # Ensure backend is in path for seeding
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "backend"))
 
-from playwright.sync_api import sync_playwright
 import json
-from redis import Redis
 
 # Patch config Redis URL BEFORE importing routers
 import config
+from playwright.sync_api import sync_playwright
+from redis import Redis
+
 config.settings.redis_url = "redis://localhost:6379/0"
 
 FRONTEND_URL = "http://localhost:3456"

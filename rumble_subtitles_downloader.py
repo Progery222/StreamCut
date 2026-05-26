@@ -38,10 +38,9 @@ Rumble VTT имеет ЧИСТЫЙ формат (без sliding window YouTube),
   Или используй: python3 rumble_subtitles_downloader.py --get-id <URL>
 """
 
-import sys
 import os
 import re
-import json
+import sys
 
 OUTPUT_DIR = "./rumble_subtitles"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
@@ -135,7 +134,7 @@ def process_vtt_file(vtt_path, title, page_url="", author="", video_id="", outpu
     """Конвертировать VTT файл в чистый текст и сохранить."""
     os.makedirs(output_dir, exist_ok=True)
 
-    with open(vtt_path, "r", encoding="utf-8", errors="replace") as f:
+    with open(vtt_path, encoding="utf-8", errors="replace") as f:
         vtt_content = f.read()
 
     clean_text = parse_rumble_vtt(vtt_content)

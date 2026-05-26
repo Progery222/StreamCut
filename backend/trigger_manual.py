@@ -1,7 +1,6 @@
 import hashlib
 import uuid
-import json
-import redis
+
 from celery import Celery
 
 # 1. Config
@@ -35,8 +34,8 @@ options = {
 
 # 5. The script will be run via docker exec, so it has access to /app/storage
 # We need to ensure /app/storage/downloads/<url_hash>.mp4 exists
-import shutil
 import os
+import shutil
 
 src = f"/app/storage/downloads/{LOCAL_FILE_NAME}"
 dst = f"/app/storage/downloads/{url_hash}.mp4"

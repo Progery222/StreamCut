@@ -10,7 +10,7 @@ from redis import Redis
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _redis = Redis.from_url(settings.redis_url)
-PRESET_TTL = 86400 * 90  # 90 days
+PRESET_TTL = settings.preset_ttl_seconds
 
 
 class PresetData(BaseModel):
@@ -31,7 +31,12 @@ class PresetResponse(BaseModel):
     data: dict
 
 
-@router.get("", response_model=list[PresetResponse])
+@router.get(
+    "",
+    response_model=list[PresetResponse],
+    summary="Получить пресеты",
+    description="Возвращает сохранённые пресеты настроек обработки текущего пользователя.",
+)
 def list_presets(user: str = Depends(get_current_user)):
     key = f"presets:{user}"
     raw = _redis.get(key)
@@ -41,7 +46,11 @@ def list_presets(user: str = Depends(get_current_user)):
     return [PresetResponse(name=name, data=data) for name, data in presets.items()]
 
 
-@router.post("")
+@router.post(
+    "",
+    summary="Сохранить пресет",
+    description="Создаёт или заменяет именованный пресет настроек обработки для текущего пользователя.",
+)
 def save_preset(preset: PresetData, user: str = Depends(get_current_user)):
     key = f"presets:{user}"
     raw = _redis.get(key)
@@ -52,7 +61,11 @@ def save_preset(preset: PresetData, user: str = Depends(get_current_user)):
     return {"ok": True, "name": preset.name}
 
 
-@router.delete("/{name}")
+@router.delete(
+    "/{name}",
+    summary="Удалить пресет",
+    description="Удаляет именованный пресет настроек обработки текущего пользователя.",
+)
 def delete_preset(name: str, user: str = Depends(get_current_user)):
     key = f"presets:{user}"
     raw = _redis.get(key)

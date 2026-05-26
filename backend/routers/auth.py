@@ -1,14 +1,13 @@
-from fastapi import APIRouter, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
-from fastapi import Depends
-from pydantic import BaseModel
 from auth import (
-    get_user,
-    create_user,
-    verify_password,
     create_access_token,
+    create_user,
     get_current_user,
+    get_user,
+    verify_password,
 )
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 
 router = APIRouter()
 
@@ -18,7 +17,11 @@ class RegisterRequest(BaseModel):
     password: str
 
 
-@router.post("/register")
+@router.post(
+    "/register",
+    summary="Зарегистрировать пользователя",
+    description="Создаёт пользователя и сохраняет bcrypt-хеш пароля в Redis.",
+)
 async def register(req: RegisterRequest):
     if len(req.username) < 3 or len(req.password) < 6:
         raise HTTPException(
@@ -34,7 +37,11 @@ async def register(req: RegisterRequest):
     return {"message": "ok"}
 
 
-@router.post("/login")
+@router.post(
+    "/login",
+    summary="Войти в аккаунт",
+    description="Проверяет логин и пароль, затем возвращает JWT access token для Bearer-авторизации.",
+)
 async def login(form: OAuth2PasswordRequestForm = Depends()):
     user = get_user(form.username)
     if not user or not verify_password(form.password, user["hashed_password"]):
@@ -46,7 +53,11 @@ async def login(form: OAuth2PasswordRequestForm = Depends()):
     return {"access_token": token, "token_type": "bearer"}
 
 
-@router.get("/me")
+@router.get(
+    "/me",
+    summary="Получить текущего пользователя",
+    description="Возвращает имя пользователя и дату создания аккаунта по Bearer token. Без токена вернёт гостевого пользователя.",
+)
 async def me(username: str = Depends(get_current_user)):
     user = get_user(username)
     return {

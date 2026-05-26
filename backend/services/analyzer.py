@@ -1,13 +1,12 @@
-import base64
+import asyncio
 import json
 import logging
-import asyncio
 import re
 from pathlib import Path
-from typing import List, Optional
-from openai import AsyncOpenAI
-from models.schemas import TranscriptSegment, VideoMoment
+
 from config import settings
+from models.schemas import TranscriptSegment, VideoMoment
+from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +199,7 @@ class MomentAnalyzer:
         return False
 
     @staticmethod
-    def _detect_repetitions(segments: List[TranscriptSegment]) -> set:
+    def _detect_repetitions(segments: list[TranscriptSegment]) -> set:
         """Находит индексы сегментов с повторяющимся текстом — признак галлюцинаций/песен."""
         bad_indices = set()
         if len(segments) < 3:
@@ -227,7 +226,7 @@ class MomentAnalyzer:
         return bad_indices
 
     @staticmethod
-    def _detect_music_blocks(segments: List[TranscriptSegment]) -> set:
+    def _detect_music_blocks(segments: list[TranscriptSegment]) -> set:
         """Находит блоки музыки — кластеры коротких сегментов с высоким no_speech_prob."""
         bad_indices = set()
         window = 5  # проверяем окнами по 5 сегментов
@@ -242,7 +241,7 @@ class MomentAnalyzer:
             logger.info(f"Музыкальные блоки: {len(bad_indices)} сегментов")
         return bad_indices
 
-    def _filter_speech_segments(self, segments: List[TranscriptSegment]) -> List[TranscriptSegment]:
+    def _filter_speech_segments(self, segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
         repetition_indices = self._detect_repetitions(segments)
         music_block_indices = self._detect_music_blocks(segments)
 
@@ -331,14 +330,14 @@ class MomentAnalyzer:
         )
 
     @staticmethod
-    def _calculate_auto_limit(segments: List[TranscriptSegment], min_duration: int) -> int:
+    def _calculate_auto_limit(segments: list[TranscriptSegment], min_duration: int) -> int:
         if not segments:
             return 0
         return min(100, int(segments[-1].end / min_duration))
 
     async def _analyze_chunked(
         self,
-        segments: List[TranscriptSegment],
+        segments: list[TranscriptSegment],
         max_moments: int,
         min_duration: int,
         max_duration: int,
@@ -445,13 +444,13 @@ class MomentAnalyzer:
 
         try:
             return json.loads(raw_stripped)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
             match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", raw)
             if match:
                 return json.loads(match.group(1))
-            raise ValueError(f"AI вернул не-JSON: {raw[:300]}")
+            raise ValueError(f"AI вернул не-JSON: {raw[:300]}") from exc
 
-    def _format_transcript(self, segments: List[TranscriptSegment]) -> str:
+    def _format_transcript(self, segments: list[TranscriptSegment]) -> str:
         lines = []
         for seg in segments:
             lines.append(f"[{seg.start:.1f}] {seg.text}")
@@ -459,12 +458,12 @@ class MomentAnalyzer:
 
     async def analyze(
         self,
-        segments: List[TranscriptSegment],
+        segments: list[TranscriptSegment],
         max_moments: int = 5,
         min_duration: int = 30,
         max_duration: int = 90,
-        video_path: Optional[Path] = None,
-    ) -> List[VideoMoment]:
+        video_path: Path | None = None,
+    ) -> list[VideoMoment]:
         all_segments = segments  # оригинал для проверки
         segments = self._filter_speech_segments(segments)
 
@@ -509,7 +508,7 @@ class MomentAnalyzer:
             logger.info(f"Момент: {start:.1f}-{end:.1f} '{m.get('title', '?')}'")
 
             if start >= end or (start == 0 and end == 0):
-                logger.info(f"  -> пропуск: невалидные таймкоды")
+                logger.info("  -> пропуск: невалидные таймкоды")
                 continue
             if end > total_duration + 30:
                 logger.info(f"  -> пропуск: end ({end:.1f}) > total_duration ({total_duration:.1f})")
@@ -518,7 +517,7 @@ class MomentAnalyzer:
             # Привязка границ к реальным сегментам речи (убираем тишину)
             start, end = self._snap_to_speech(segments, start, end)
             if start >= end:
-                logger.info(f"  -> пропуск: snap_to_speech обнулил диапазон")
+                logger.info("  -> пропуск: snap_to_speech обнулил диапазон")
                 continue
 
             duration = end - start
@@ -565,7 +564,7 @@ class MomentAnalyzer:
         return moments if max_moments == 0 else moments[:max_moments]
 
     @staticmethod
-    def _snap_to_speech(segments: List[TranscriptSegment], start: float, end: float) -> tuple:
+    def _snap_to_speech(segments: list[TranscriptSegment], start: float, end: float) -> tuple:
         """Сдвигает start/end к границам ближайших сегментов речи внутри диапазона."""
         in_range = [s for s in segments if s.end > start and s.start < end]
         if not in_range:
@@ -573,7 +572,7 @@ class MomentAnalyzer:
         return max(start, in_range[0].start - 0.3), min(end, in_range[-1].end + 0.3)
 
     @staticmethod
-    def _speech_density(segments: List[TranscriptSegment], start: float, end: float) -> float:
+    def _speech_density(segments: list[TranscriptSegment], start: float, end: float) -> float:
         """Доля времени с речью в интервале [start, end]."""
         duration = end - start
         if duration <= 0:

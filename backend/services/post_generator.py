@@ -381,7 +381,7 @@ class PostGenerator:
                 if isinstance(r, dict):
                     idx = r.get("index")
                     score = r.get("score")
-                    if isinstance(idx, int) and isinstance(score, (int, float)):
+                    if isinstance(idx, int) and isinstance(score, int | float):
                         scores[idx] = float(score)
 
             filtered = [p for i, p in enumerate(posts_to_rate) if scores.get(i, 0) >= 6]

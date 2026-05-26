@@ -1,7 +1,6 @@
+import logging
 import os
 import subprocess
-import logging
-from pathlib import Path
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
