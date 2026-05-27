@@ -20,3 +20,32 @@ celerybeat-schedule
 
 # ruflo
 .claude-flow/
+
+# Local helper binaries (PuTTY etc.) — Windows-only, don't deploy
+*.exe
+
+# Ephemeral local workspace
+.playwright-mcp/
+scratch/
+
+# Large tarballs / archives — transfer out-of-band, not via git
+*.tar.gz
+*.tar
+*.zip
+
+# Local video staging dir (mounted into container as /local_videos)
+local_videos/
+
+# QA artefacts (screenshots, ad-hoc QA scripts)
+qa_*.png
+qa_*.py
+preview*.jpg
+preview*.png
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp
+
+# Plans / scratchpads
+plans/

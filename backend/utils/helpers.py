@@ -2,6 +2,25 @@ import hashlib
 import re
 from pathlib import Path
 
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+
+
+def resolve_under_root(root: Path, subpath: str | None) -> Path:
+    """Resolve `subpath` (forward-slash relative path) under `root`. Returns resolved Path.
+
+    Raises ValueError if the resolved path escapes the root (path traversal).
+    """
+    root_abs = root.resolve()
+    if not subpath:
+        return root_abs
+    sub = subpath.replace("\\", "/").strip("/")
+    if not sub:
+        return root_abs
+    candidate = (root_abs / sub).resolve()
+    if not candidate.is_relative_to(root_abs):
+        raise ValueError(f"Путь выходит за пределы корня: {subpath!r}")
+    return candidate
+
 
 def safe_filename(text: str, max_length: int = 50) -> str:
     safe = re.sub(r"[^\w\s\-]", "", text, flags=re.UNICODE)

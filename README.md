@@ -387,6 +387,31 @@ Expected health response:
 {"status":"ok","version":"1.0.0"}
 ```
 
+## Local folder mode
+
+Run StreamCut over videos that already live on disk — no yt-dlp download.
+
+Set in `.env`:
+
+```bash
+# Source folder (mounted read-only inside backend/worker)
+LOCAL_VIDEO_DIR=/path/to/streams
+
+# Where rendered clips are written (mounted read-write)
+LOCAL_OUTPUT_DIR=/path/to/output
+```
+
+Then in the UI switch to the «Локальная папка» tab, pick a subfolder, select files, and press «Обработать папку». Each video is cut into a folder named after its source file (Unicode-safe — Cyrillic and other scripts are preserved). The clips are produced sequentially via a Redis lock (`local_batch:lock`) so URL jobs from `/jobs` keep running in parallel.
+
+API:
+
+- `GET /local-roots` — show mounted roots and writability
+- `GET /local-folders?root=input|output&subpath=...` — list subfolders one level deep
+- `GET /local-videos?subpath=...` — list video files (skips files modified within the last 5 seconds)
+- `POST /jobs/local-batch` — create a batch (body: `CreateLocalBatchRequest`, returns `BatchResponse` like `/batch`)
+
+> Footage library must be prepared before running with `footage_layout != "none"` — see «Footage preparation» above.
+
 ## License
 
 MIT

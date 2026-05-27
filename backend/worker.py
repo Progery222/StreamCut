@@ -60,13 +60,26 @@ def cleanup_files():
 
     for key in _redis.scan_iter("job:*:state"):
         job_id = key.decode().split(":")[1]
-        job_dir = settings.processed_path / job_id
+        raw_state = _redis.get(key)
+        folder_name = job_id
+        output_root_from_state: Path | None = None
+        if raw_state:
+            try:
+                state = json.loads(raw_state.decode() if isinstance(raw_state, bytes) else raw_state)
+                folder_name = state.get("output_folder_name") or job_id
+                raw_root = state.get("output_root")
+                if raw_root:
+                    output_root_from_state = Path(raw_root)
+            except json.JSONDecodeError:
+                pass
+        root_dir = output_root_from_state or settings.processed_path
+        job_dir = root_dir / folder_name
         if not job_dir.exists():
             # Also clean up MinIO processed files for orphaned jobs
             from services.storage import storage
 
             if storage.enabled:
-                storage.delete_prefix(f"processed/{job_id}/")
+                storage.delete_prefix(f"processed/{folder_name}/")
             _redis.delete(key)
             _redis.delete(f"job:{job_id}:owner")
 
@@ -124,12 +137,14 @@ def update_job_state(job_id: str, status: str, progress: int, message: str, **kw
         data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
     else:
         data = {}
-    data.update({
-        "status": status,
-        "progress": progress,
-        "message": message,
-        **kwargs,
-    })
+    data.update(
+        {
+            "status": status,
+            "progress": progress,
+            "message": message,
+            **kwargs,
+        }
+    )
     _redis.setex(key, settings.job_state_ttl_seconds, json.dumps(data))
 
 
@@ -188,12 +203,34 @@ def process_video(self, job_id: str, url: str, options: dict):
 
 
 async def _process_video_async(job_id: str, url: str, options: dict):
-    output_mode = options.get("output_mode", "shorts")
-    if output_mode == "posts":
-        return await _pipeline_posts(job_id, url, options)
-    if output_mode == "both":
-        return await _pipeline_both(job_id, url, options)
-    return await _pipeline_shorts(job_id, url, options)
+    local_batch_id = options.get("local_batch_id")
+    lock_key = "local_batch:lock"
+    lock_acquired = False
+
+    if local_batch_id:
+        update_job_state(
+            job_id,
+            "pending",
+            0,
+            "В очереди локального батча, ожидание...",
+        )
+        while not lock_acquired:
+            lock_acquired = bool(_redis.set(lock_key, job_id, nx=True, ex=7200))
+            if not lock_acquired:
+                await asyncio.sleep(2)
+
+    try:
+        output_mode = options.get("output_mode", "shorts")
+        if output_mode == "posts":
+            return await _pipeline_posts(job_id, url, options)
+        if output_mode == "both":
+            return await _pipeline_both(job_id, url, options)
+        return await _pipeline_shorts(job_id, url, options)
+    finally:
+        if lock_acquired:
+            holder = _redis.get(lock_key)
+            if holder and holder.decode() == job_id:
+                _redis.delete(lock_key)
 
 
 async def _pipeline_shorts(job_id: str, url: str, options: dict):
@@ -928,8 +965,24 @@ async def _render_shorts(
             f"category={footage_category or '(any)'}, session={footage_session_id[:8]}…"
         )
 
-    job_output_dir = settings.processed_path / job_id
-    job_output_dir.mkdir(exist_ok=True)
+    output_folder_name = options.get("output_folder_name") or job_id
+    output_root_str = options.get("output_root")
+    output_root = Path(output_root_str) if output_root_str else settings.processed_path
+    job_output_dir = output_root / output_folder_name
+    job_output_dir.mkdir(parents=True, exist_ok=True)
+    custom_output = output_root_str is not None or output_folder_name != job_id
+    if custom_output:
+        # Persist for cleanup_files so orphan detection finds the real folder.
+        state_key = f"job:{job_id}:state"
+        raw_state = _redis.get(state_key)
+        if raw_state:
+            try:
+                state = json.loads(raw_state.decode() if isinstance(raw_state, bytes) else raw_state)
+                state["output_folder_name"] = output_folder_name
+                state["output_root"] = str(output_root)
+                _redis.setex(state_key, 86400, json.dumps(state))
+            except json.JSONDecodeError:
+                pass
 
     total_moments = len(moments)
     caption_style = options.get("caption_style", "default")
@@ -1024,10 +1077,15 @@ async def _render_shorts(
 
         from services.storage import storage
 
-        storage_key = f"processed/{job_id}/{output_filename}"
-        video_url = (
-            storage.upload(final_path, storage_key) if storage.enabled else f"/storage/{job_id}/{output_filename}"
-        )
+        storage_key = f"processed/{output_folder_name}/{output_filename}"
+        if storage.enabled:
+            video_url = storage.upload(final_path, storage_key)
+        elif output_root_str:
+            # Custom output dir — nginx /storage alias doesn't reach it.
+            # Surface the real on-disk path; UI shows it for "open in Explorer".
+            video_url = f"file://{final_path}"
+        else:
+            video_url = f"/storage/{output_folder_name}/{output_filename}"
 
         return {
             "index": i + 1,
