@@ -18,9 +18,13 @@ services:
     dns:
       - 8.8.8.8
       - 8.8.4.4
-    volumes:
+    # NOTE: ./backend:/app is INTENTIONALLY NOT mounted here.
+    # GPU image bakes yolov8n.pt and the app code; overlay would wipe both
+    # and force re-download on every cold start (also creates code-drift risk).
+    # `!override` REPLACES the base volume list (Compose 2.24+) — without it,
+    # `./backend:/app` from docker-compose.yml would still be appended.
+    volumes: !override
       - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
-      - ./backend:/app
       - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
       - ${LOCAL_OUTPUT_DIR:-./storage/processed}:/local_output:rw
     depends_on:

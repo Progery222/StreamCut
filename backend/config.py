@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     minio_secret_key: str = ""
     minio_bucket: str = "streamcut"
     minio_public_url: str = ""
+    minio_tls_verify: bool = True
+    minio_ca_bundle: str = ""
+    minio_skip_bucket_check: bool = False
     local_videos_path_str: str = "/local_videos"
     local_output_path_str: str = "/local_output"
 

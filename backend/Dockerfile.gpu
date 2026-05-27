@@ -8,11 +8,15 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
+# PyTorch CUDA wheels via extra-index so cryptography/etc still resolve from PyPI.
+ENV PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu121
+
 COPY requirements.txt ./
 # When built from repo root context, backend/requirements.txt may exist
 RUN if [ -f backend/requirements.txt ]; then cp backend/requirements.txt requirements.txt; fi
 # Install CUDA-enabled PyTorch for GPU acceleration (YOLOv8, MediaPipe)
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cu121 \
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir torch torchvision \
     && pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir \
         "openai>=1.60.0" \

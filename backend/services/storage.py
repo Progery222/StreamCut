@@ -43,10 +43,21 @@ class StorageService:
 
     # ── S3 client ────────────────────────────────────────────────────────
 
+    def _resolve_verify(self):
+        if settings.minio_ca_bundle:
+            return settings.minio_ca_bundle
+        return settings.minio_tls_verify
+
     def _get_s3(self):
         if self._s3_client is None:
             import boto3
             from botocore.config import Config as BotoConfig
+
+            verify_arg = self._resolve_verify()
+            if verify_arg is False:
+                import urllib3
+
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
             self._s3_client = boto3.client(
                 "s3",
@@ -55,19 +66,29 @@ class StorageService:
                 aws_secret_access_key=self._secret_key,
                 region_name="auto",
                 config=BotoConfig(signature_version="s3v4"),
+                verify=verify_arg,
             )
             self._ensure_bucket()
         return self._s3_client
 
     def _ensure_bucket(self):
+        if settings.minio_skip_bucket_check:
+            logger.warning("MINIO_SKIP_BUCKET_CHECK=true — skipping head_bucket()")
+            return
         try:
             self._s3_client.head_bucket(Bucket=self._bucket)
-        except Exception:
-            try:
-                self._s3_client.create_bucket(Bucket=self._bucket)
-                logger.info(f"Created bucket: {self._bucket}")
-            except Exception as e:
-                logger.warning(f"Bucket check/create failed: {e}")
+            return
+        except Exception as e:
+            err = str(e)
+        try:
+            self._s3_client.create_bucket(Bucket=self._bucket)
+            logger.info(f"Created bucket: {self._bucket}")
+        except Exception as create_err:
+            raise RuntimeError(
+                f"MinIO bucket '{self._bucket}' inaccessible (head_bucket: {err}; "
+                f"create_bucket: {create_err}). "
+                f"Fix credentials/policy or set MINIO_SKIP_BUCKET_CHECK=true for emergency."
+            ) from create_err
 
     # ── Upload ───────────────────────────────────────────────────────────
 
