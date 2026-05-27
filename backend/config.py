@@ -68,9 +68,12 @@ class Settings(BaseSettings):
     minio_secret_key: str = ""
     minio_bucket: str = "streamcut"
     minio_public_url: str = ""
+    local_videos_path_str: str = "/local_videos"
+    local_output_path_str: str = "/local_output"
 
     class Config:
         env_file = ".env"
+        extra = "ignore"
 
     def model_post_init(self, __context: object) -> None:
         if self.app_env.lower() == "production" and self.jwt_secret == "change-me-in-production":
@@ -99,6 +102,14 @@ class Settings(BaseSettings):
     @property
     def footage_library_path(self) -> Path:
         return Path(self.storage_path) / "footage_library"
+
+    @property
+    def local_videos_path(self) -> Path:
+        return Path(self.local_videos_path_str)
+
+    @property
+    def local_output_path(self) -> Path:
+        return Path(self.local_output_path_str)
 
 
 settings = Settings()

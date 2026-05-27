@@ -39,8 +39,7 @@ def test_prompt_selection_fixed():
 
 def test_truncation_guard_auto_mode():
     moments = [
-        VideoMoment(start=0, end=10, title="test", description="", score=5, hook="", mood="upbeat")
-        for _ in range(5)
+        VideoMoment(start=0, end=10, title="test", description="", score=5, hook="", mood="upbeat") for _ in range(5)
     ]
     # Simulate the analyze() return logic
     max_moments = 0

@@ -71,7 +71,9 @@ def test_create_batch_tracks_jobs_and_owner():
     celery = FakeCelery()
     service = JobService(redis, celery)
 
-    response = service.create_batch(CreateBatchRequest(urls=["https://example.com/a", "https://example.com/b"]), "alice")
+    response = service.create_batch(
+        CreateBatchRequest(urls=["https://example.com/a", "https://example.com/b"]), "alice"
+    )
 
     assert response.total == 2
     assert redis.get(f"batch:{response.batch_id}:owner") == "alice"

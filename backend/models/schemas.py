@@ -24,9 +24,15 @@ class JobStatus(str, Enum):
 class CreateJobRequest(BaseModel):
     url: str = Field(min_length=1, max_length=settings.request_max_url_length)
     language: str | None = "auto"
-    max_shorts: int | None = Field(default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit)
-    min_duration: int | None = Field(default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds)
-    max_duration: int | None = Field(default=settings.max_short_duration, ge=1, le=settings.request_max_duration_seconds)
+    max_shorts: int | None = Field(
+        default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit
+    )
+    min_duration: int | None = Field(
+        default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds
+    )
+    max_duration: int | None = Field(
+        default=settings.max_short_duration, ge=1, le=settings.request_max_duration_seconds
+    )
     caption_style: str | None = "default"
     reframe_mode: str | None = "center"
     add_music: str | None = "none"  # none, upbeat, calm, motivation
@@ -57,9 +63,15 @@ class CreateJobRequest(BaseModel):
 class CreateBatchRequest(BaseModel):
     urls: list[str] = Field(min_length=1, max_length=settings.request_max_batch_urls)
     language: str | None = "auto"
-    max_shorts: int | None = Field(default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit)
-    min_duration: int | None = Field(default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds)
-    max_duration: int | None = Field(default=settings.max_short_duration, ge=1, le=settings.request_max_duration_seconds)
+    max_shorts: int | None = Field(
+        default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit
+    )
+    min_duration: int | None = Field(
+        default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds
+    )
+    max_duration: int | None = Field(
+        default=settings.max_short_duration, ge=1, le=settings.request_max_duration_seconds
+    )
     caption_style: str | None = "default"
     reframe_mode: str | None = "center"
     add_music: str | None = "none"
@@ -92,6 +104,47 @@ class BatchResponse(BaseModel):
     batch_id: str
     jobs: list["JobResponse"]
     total: int
+
+
+class LocalVideoInfo(BaseModel):
+    filename: str
+    size_bytes: int
+    modified_at: str
+
+
+class CreateLocalBatchRequest(BaseModel):
+    filenames: list[str]
+    source_dir: str | None = None
+    output_dir: str | None = None
+    language: str | None = "auto"
+    max_shorts: int | None = 5
+    min_duration: int | None = 15
+    max_duration: int | None = 60
+    caption_style: str | None = "default"
+    reframe_mode: str | None = "center"
+    add_music: str | None = "none"
+    footage_layout: FootageLayout = "footage_bottom"
+    footage_category: str | None = None
+    caption_position: CaptionPosition = "auto"
+    add_watermark: bool = True
+    output_mode: OutputMode = "shorts"
+    post_footer: str | None = None
+
+    @field_validator("max_shorts")
+    @classmethod
+    def validate_max_shorts(cls, v: int | None) -> int | None:
+        if v is not None and v < 0:
+            raise ValueError("max_shorts must be >= 0")
+        return v
+
+    @field_validator("filenames")
+    @classmethod
+    def validate_filenames(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("filenames must not be empty")
+        if len(v) > 50:
+            raise ValueError("max 50 files per batch")
+        return v
 
 
 class StepInfo(BaseModel):

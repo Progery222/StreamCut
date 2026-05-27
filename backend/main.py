@@ -1,4 +1,7 @@
 import logging
+import os
+import time
+from datetime import UTC, datetime
 
 import redis as redis_lib
 from auth import get_current_user
@@ -7,12 +10,20 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from models.schemas import BatchResponse, CreateBatchRequest, CreateJobRequest, JobResponse
+from models.schemas import (
+    BatchResponse,
+    CreateBatchRequest,
+    CreateJobRequest,
+    CreateLocalBatchRequest,
+    JobResponse,
+    LocalVideoInfo,
+)
 from routers.auth import router as auth_router
 from routers.posts import router as posts_router
 from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
 from services.jobs import JobService
+from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root
 from worker import celery_app
 
 logging.basicConfig(
@@ -33,6 +44,10 @@ app = FastAPI(
         {"name": "Посты", "description": "Сохранённые коллекции AI-постов для соцсетей."},
         {"name": "Пресеты", "description": "Пользовательские пресеты настроек обработки."},
         {"name": "Футажи", "description": "Категории подготовленных B-roll футажей."},
+        {
+            "name": "Локальная папка",
+            "description": "Обработка видеофайлов из примонтированной локальной папки без скачивания.",
+        },
         {"name": "Видео", "description": "Получение информации об исходном видео."},
     ],
 )
@@ -79,6 +94,121 @@ async def footage_categories():
     """Return the list of available footage categories from the prepared library."""
     lib = FootageLibrary(settings.footage_library_path).load()
     return {"categories": lib.list_categories()}
+
+
+@app.get(
+    "/local-roots",
+    tags=["Локальная папка"],
+    summary="Получить корни локальных папок",
+    description="Возвращает примонтированные корни для входных файлов и output-нарезок, а также признак записи.",
+)
+async def list_local_roots(_: str = Depends(get_current_user)):
+    return {
+        "input_root": str(settings.local_videos_path),
+        "input_root_writable": False,
+        "output_root": str(settings.local_output_path),
+        "output_root_writable": settings.local_output_path.exists() and os.access(settings.local_output_path, os.W_OK),
+    }
+
+
+@app.get(
+    "/local-folders",
+    tags=["Локальная папка"],
+    summary="Просмотреть подпапки локального корня",
+    description="Возвращает список подпапок одного уровня внутри input или output корня (опционально с subpath).",
+)
+async def list_local_folders(root: str = "input", subpath: str = "", _: str = Depends(get_current_user)):
+    if root not in ("input", "output"):
+        raise HTTPException(status_code=400, detail="root must be 'input' or 'output'")
+    root_path = settings.local_videos_path if root == "input" else settings.local_output_path
+    if not root_path.exists():
+        return {
+            "subpath": subpath,
+            "folders": [],
+            "error": f"Корень {root_path} не существует (volume не примонтирован)",
+        }
+    try:
+        target = resolve_under_root(root_path, subpath)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail=f"Папка не найдена: {subpath}")
+    folders = []
+    try:
+        for entry in target.iterdir():
+            if entry.is_dir():
+                folders.append(entry.name)
+    except PermissionError as e:
+        raise HTTPException(status_code=500, detail=f"Нет доступа: {e}") from e
+    folders.sort()
+    return {"subpath": subpath, "folders": folders}
+
+
+@app.get(
+    "/local-videos",
+    response_model=list[LocalVideoInfo],
+    tags=["Локальная папка"],
+    summary="Список видеофайлов в локальной папке",
+    description="Возвращает видеофайлы из input-корня (опционально внутри subpath). Пропускает файлы, изменённые менее 5 секунд назад.",
+)
+async def list_local_videos(subpath: str = "", _: str = Depends(get_current_user)):
+    root = settings.local_videos_path
+    if not root.exists():
+        return []
+    if not os.access(root, os.R_OK):
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Папка {root} существует, но недоступна для чтения процессом backend. "
+                "Проверь права доступа (UID контейнера vs владелец папки на хосте)."
+            ),
+        )
+
+    try:
+        target = resolve_under_root(root, subpath)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail=f"Папка не найдена: {subpath}")
+
+    cutoff = time.time() - 5  # skip files still being written
+    items: list[LocalVideoInfo] = []
+    for entry in target.iterdir():
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        stat = entry.stat()
+        if stat.st_mtime > cutoff:
+            continue
+        rel = entry.relative_to(root.resolve()).as_posix()
+        items.append(
+            LocalVideoInfo(
+                filename=rel,
+                size_bytes=stat.st_size,
+                modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+            )
+        )
+    items.sort(key=lambda i: i.modified_at, reverse=True)
+    return items
+
+
+@app.post(
+    "/jobs/local-batch",
+    response_model=BatchResponse,
+    tags=["Локальная папка"],
+    summary="Создать батч задач из локальной папки",
+    description="Создаёт пакет задач обработки из выбранных файлов в примонтированной локальной папке. Задачи обрабатываются последовательно.",
+)
+async def create_local_batch(request: CreateLocalBatchRequest, username: str = Depends(get_current_user)):
+    response = job_service.create_local_batch(request, username)
+    logger.info(
+        "local_batch_created batch_id=%s files=%s username=%s",
+        response.batch_id,
+        response.total,
+        username,
+    )
+    return response
 
 
 @app.get(
