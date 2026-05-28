@@ -6,6 +6,13 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 
+class StorageBackendError(Exception):
+    """Raised when the storage backend itself is unavailable (network, credentials, bucket).
+
+    Distinct from a missing key (which returns None from stream/download).
+    """
+
+
 class StorageService:
     """S3-compatible storage abstraction (MinIO / Cloudflare R2 / local fallback).
 
@@ -145,6 +152,30 @@ class StorageService:
             return resp["Body"].read()
         except Exception:
             return None
+
+    def stream(self, key: str) -> dict | None:
+        """Return boto3 get_object response for streaming.
+
+        Caller iterates `resp["Body"].iter_chunks(...)` and reads `resp["ContentLength"]`.
+        Returns None when storage is disabled or the key is missing (NoSuchKey).
+        Raises StorageBackendError on network/credentials/bucket failures
+        (EndpointConnectionError, NoCredentialsError, etc. — these have no `.response`).
+        """
+        if not self.enabled:
+            return None
+        try:
+            s3 = self._get_s3()
+            return s3.get_object(Bucket=self._bucket, Key=key)
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            code = ""
+            if isinstance(resp, dict):
+                code = (resp.get("Error") or {}).get("Code", "")
+            if code in {"NoSuchKey", "404", "NotFound"}:
+                logger.debug(f"Stream miss ({key}): {e}")
+                return None
+            logger.warning(f"Stream backend error ({key}): {e}")
+            raise StorageBackendError(str(e)) from e
 
     # ── Exists / Delete / List ───────────────────────────────────────────
 

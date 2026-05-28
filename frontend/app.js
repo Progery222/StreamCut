@@ -1,5 +1,11 @@
 const API_BASE = "/api";
 
+function resolveAssetUrl(url) {
+  if (!url) return "";
+  if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file://")) return url;
+  return `${API_BASE.replace("/api", "")}${url}`;
+}
+
 let currentJobId = null;
 let pollingInterval = null;
 let startTime = null;
@@ -428,7 +434,7 @@ function showBatchResults(jobs) {
   allShorts.forEach((short) => {
     const size = formatSize(short.file_size);
     const dur = formatDuration(short.duration);
-    const videoUrl = `${API_BASE.replace('/api', '')}${short.url}`;
+    const videoUrl = resolveAssetUrl(short.url);
     const card = document.createElement("div");
     card.className = "short-card";
     card.innerHTML = `
@@ -685,7 +691,7 @@ function showResults(data) {
     shorts.forEach((short) => {
       const size = formatSize(short.file_size);
       const dur = formatDuration(short.duration);
-      const videoUrl = `${API_BASE.replace('/api', '')}${short.url}`;
+      const videoUrl = resolveAssetUrl(short.url);
 
       const card = document.createElement("div");
       card.className = "short-card";

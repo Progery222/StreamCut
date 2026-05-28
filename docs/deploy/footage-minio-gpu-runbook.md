@@ -307,6 +307,48 @@ docker compose logs --since 5m worker | grep -E "Render:|Готово"
 
 ---
 
+## Скачивание шортсов
+
+Worker сохраняет шортсы в MinIO `atome-videos/processed/<safe_filename>/short_N_<slug>.mp4`. Backend
+проксирует их через endpoint `GET /files/{key:path}` — UI и любой клиент через SSH-туннель
+скачивают через `http://localhost:8092/files/processed/<safe_filename>/short_N.mp4`.
+
+Прямой MinIO URL (`https://10.25.172.208:9000/...`) НЕ возвращается фронту, потому что внутренний
+LAN IP сервера недоступен из браузера через SSH-туннель. Эндпоинт `/files/{key}` whitelist'ит
+только префикс `processed/` — попытка выкачать `footage_library/`, `cache/`, `downloads/` через
+этот же endpoint вернёт 400.
+
+### Retention
+
+В коде есть два независимых env-ключа:
+
+| Ключ | Default | Что регулирует |
+|---|---|---|
+| `FILE_MAX_AGE_HOURS` | 24 | mtime-based cleanup **локальных** файлов в `storage/processed/`, `storage/downloads/`, `storage/temp/`, `storage/cache/` |
+| `JOB_STATE_TTL_SECONDS` | 86400 (24h) | TTL Redis-ключа `job:*:state` (история job в UI) |
+
+**Важно про MinIO**: текущая `cleanup_files` ([worker.py:53-86](../../backend/worker.py#L53-L86)) удаляет
+MinIO-префикс `processed/<folder>/` **только** если Redis-ключ ещё жив и при этом локальная
+папка не существует. После истечения `JOB_STATE_TTL_SECONDS` Redis-ключ исчезает — cleanup до
+такого job-а больше не дойдёт, и **MinIO-объекты остаются в bucket навсегда**. Это известное
+ограничение; долгосрочное решение — либо переписать cleanup чтобы перечислять MinIO независимо,
+либо настроить lifecycle-rule MinIO на префикс `processed/`.
+
+Поднять локальный retention до 7 дней:
+```bash
+ssh atom@10.20.87.230 'echo -e "\nFILE_MAX_AGE_HOURS=168\nJOB_STATE_TTL_SECONDS=604800" >> ~/repos/streamcut/.env && docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d worker backend'
+```
+
+Опционально настроить MinIO lifecycle на удаление `processed/` через 7 дней (cleanup MinIO **до**
+того как Redis истечёт):
+```bash
+mc ilm rule add sc/atome-videos --prefix processed/ --expire-days 7 --insecure
+```
+
+Cleanup-задача запускается по расписанию `cleanup_interval_hours` (Celery beat).
+
+---
+
 ## Out of scope (future work)
 
 - Migrate `processed/` and `downloads/` to MinIO (current scope: footage only)

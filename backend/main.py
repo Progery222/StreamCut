@@ -2,13 +2,14 @@ import logging
 import os
 import time
 from datetime import UTC, datetime
+from urllib.parse import unquote
 
 import redis as redis_lib
 from auth import get_current_user
 from config import settings
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from models.schemas import (
     BatchResponse,
@@ -23,6 +24,7 @@ from routers.posts import router as posts_router
 from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
 from services.jobs import JobService
+from services.storage import StorageBackendError, storage
 from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root
 from worker import celery_app
 
@@ -82,6 +84,51 @@ job_service = JobService(redis_client, celery_app)
 async def health():
     redis_client.ping()
     return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get(
+    "/files/{key:path}",
+    tags=["Задачи"],
+    summary="Скачать готовый шортс",
+    description=(
+        "Стримит файл из MinIO (или локального хранилища) через backend. "
+        "Доступен только префикс `processed/` — footage_library, cache, downloads не отдаются."
+    ),
+)
+async def get_file(key: str, _: str = Depends(get_current_user)):
+    # auth dep is soft-fail-to-"guest" today (matches other endpoints).
+    # Kept as the hook point for future per-user authorization; not a real boundary now.
+    key = unquote(key).lstrip("/")
+    if not key.startswith("processed/") or ".." in key.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid key")
+
+    filename = key.rsplit("/", 1)[-1]
+    media_type = "video/mp4" if filename.lower().endswith(".mp4") else "application/octet-stream"
+    disposition = f'attachment; filename="{filename}"'
+
+    if storage.enabled:
+        try:
+            obj = storage.stream(key)
+        except StorageBackendError as exc:
+            raise HTTPException(status_code=503, detail="Storage backend unavailable") from exc
+        if obj is None:
+            raise HTTPException(status_code=404, detail=f"File not found: {key}")
+        return StreamingResponse(
+            obj["Body"].iter_chunks(chunk_size=65536),
+            media_type=media_type,
+            headers={
+                "Content-Disposition": disposition,
+                "Content-Length": str(obj["ContentLength"]),
+            },
+        )
+
+    try:
+        local_path = resolve_under_root(settings.processed_path, key.removeprefix("processed/"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid key") from exc
+    if not local_path.is_file():
+        raise HTTPException(status_code=404, detail=f"File not found: {key}")
+    return FileResponse(local_path, media_type=media_type, filename=filename)
 
 
 @app.get(
