@@ -4,6 +4,7 @@ from pathlib import Path
 
 from config import settings
 from models.schemas import TranscriptSegment
+from utils.helpers import ffmpeg_video_codec_args
 
 logger = logging.getLogger(__name__)
 
@@ -322,12 +323,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     "[vout]",
                     "-map",
                     "[aout]",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-crf",
-                    "20",
+                    *ffmpeg_video_codec_args(crf=20, preset="fast"),
                     "-c:a",
                     "aac",
                     "-b:a",
@@ -364,7 +360,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     ]
                 )
 
-            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "copy", str(output_path)])
+            cmd.extend([*ffmpeg_video_codec_args(crf=20, preset="fast"), "-c:a", "copy", str(output_path)])
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,

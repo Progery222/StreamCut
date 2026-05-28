@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     minio_tls_verify: bool = True
     minio_ca_bundle: str = ""
     minio_skip_bucket_check: bool = False
+    # FFmpeg GPU encoder (NVENC) — opt-in via env
+    use_gpu_encoder: bool = False
+    gpu_encoder_preset: str = "p4"  # p1=fastest .. p7=slowest/quality
+    gpu_encoder_cq: int = 23  # NVENC quality, lower=better (0-51)
     local_videos_path_str: str = "/local_videos"
     local_output_path_str: str = "/local_output"
 

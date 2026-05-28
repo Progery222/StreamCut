@@ -274,6 +274,39 @@ MinIO unreachable, because `_ensure_local()` returns the local file path first.
 
 ---
 
+## Enable NVENC GPU encoder (optional, after baseline GPU pipeline is stable)
+
+By default ffmpeg renders shorts via `libx264` (CPU). On an RTX-class GPU, switching to `h264_nvenc`
+makes the render stage **5-10× faster** at comparable quality. The fallback to CPU is preserved —
+no code change needed to roll back, just toggle one env var.
+
+```bash
+cd ~/repos/streamcut
+cat >> .env <<'EOF'
+
+# FFmpeg GPU encoder (opt-in)
+USE_GPU_ENCODER=true
+GPU_ENCODER_PRESET=p4
+GPU_ENCODER_CQ=23
+EOF
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d worker
+```
+
+**Tuning:**
+- `GPU_ENCODER_PRESET=p1..p7`: lower = faster, higher = better quality at same bitrate. `p4` is a good middle ground.
+- `GPU_ENCODER_CQ=0..51`: lower = better quality, higher = smaller files. `23` matches the default `libx264 -crf 23`.
+
+**Verify the switch:**
+```bash
+# Re-submit the same E2E job and time the render stage:
+docker compose logs --since 5m worker | grep -E "Render:|Готово"
+# Time delta from "Render: style=..." to "Готово" should be 5-10× shorter than CPU baseline.
+```
+
+**Rollback to CPU:** remove the three lines from `.env` and `docker compose ... up -d worker`. No code change.
+
+---
+
 ## Out of scope (future work)
 
 - Migrate `processed/` and `downloads/` to MinIO (current scope: footage only)
