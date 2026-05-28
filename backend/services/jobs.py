@@ -260,6 +260,34 @@ class JobService:
             raise HTTPException(status_code=404, detail="Задача не найдена")
         return json.loads(raw)
 
+    def get_job_storage_paths(self, job_id: str) -> tuple[Path, str]:
+        """Return (local_dir, minio_prefix) for a job's output, honoring custom
+        output_folder_name and output_root persisted in Redis state by worker.
+
+        Falls back to (settings.processed_path / job_id, f"processed/{job_id}/")
+        when state is missing, corrupt, or contains untrusted values (defense
+        in depth — current writers sanitize, but Redis is shared mutable state).
+        Single-URL jobs without a custom folder also hit this fallback.
+
+        NOTE: Callers MUST call ensure_job_owner(job_id, username) first; this
+        helper does not check ownership.
+        """
+        folder_name = job_id
+        output_root: Path = settings.processed_path
+        raw = self.redis.get(f"job:{job_id}:state")
+        if raw:
+            try:
+                state = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+                candidate_name = state.get("output_folder_name") or job_id
+                if "/" not in candidate_name and "\\" not in candidate_name and ".." not in candidate_name.split("/"):
+                    folder_name = candidate_name
+                raw_root = state.get("output_root")
+                if raw_root:
+                    output_root = Path(raw_root)
+            except json.JSONDecodeError:
+                pass
+        return output_root / folder_name, f"processed/{folder_name}/"
+
     def list_user_jobs(self, username: str) -> list[JobResponse]:
         jobs = []
         for key in self.redis.scan_iter("job:*:owner"):

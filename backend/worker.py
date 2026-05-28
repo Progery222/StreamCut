@@ -972,7 +972,10 @@ async def _render_shorts(
     job_output_dir.mkdir(parents=True, exist_ok=True)
     custom_output = output_root_str is not None or output_folder_name != job_id
     if custom_output:
-        # Persist for cleanup_files so orphan detection finds the real folder.
+        # Persist for cleanup_files AND main.py /jobs/{id}/zip + DELETE via
+        # JobService.get_job_storage_paths — they read these keys back to find
+        # the real MinIO prefix / local dir. Tightening this gate without
+        # updating that helper would silently break ZIP/DELETE.
         state_key = f"job:{job_id}:state"
         raw_state = _redis.get(state_key)
         if raw_state:
@@ -980,7 +983,7 @@ async def _render_shorts(
                 state = json.loads(raw_state.decode() if isinstance(raw_state, bytes) else raw_state)
                 state["output_folder_name"] = output_folder_name
                 state["output_root"] = str(output_root)
-                _redis.setex(state_key, 86400, json.dumps(state))
+                _redis.setex(state_key, settings.job_state_ttl_seconds, json.dumps(state))
             except json.JSONDecodeError:
                 pass
 
