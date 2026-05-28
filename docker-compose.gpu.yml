@@ -15,6 +15,8 @@ services:
       STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
       CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-2}
       CELERY_LOG_LEVEL: ${CELERY_LOG_LEVEL:-info}
+      # `video` capability exposes libnvidia-encode.so.1 (NVENC); `compute,utility` is default.
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     dns:
       - 8.8.8.8
       - 8.8.4.4
