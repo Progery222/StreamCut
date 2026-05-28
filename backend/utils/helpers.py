@@ -2,7 +2,29 @@ import hashlib
 import re
 from pathlib import Path
 
+from config import settings
+
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+
+
+def ffmpeg_video_codec_args(crf: int = 23, preset: str = "fast") -> list[str]:
+    """Return ffmpeg video codec args: libx264 by default, h264_nvenc when USE_GPU_ENCODER=true.
+
+    `crf`/`preset` apply to libx264 path; NVENC uses `gpu_encoder_preset`/`gpu_encoder_cq` from settings.
+    Inserts `-pix_fmt yuv420p` on the NVENC path for broad player compatibility.
+    """
+    if settings.use_gpu_encoder:
+        return [
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            settings.gpu_encoder_preset,
+            "-cq",
+            str(settings.gpu_encoder_cq),
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    return ["-c:v", "libx264", "-preset", preset, "-crf", str(crf)]
 
 
 def resolve_under_root(root: Path, subpath: str | None) -> Path:
