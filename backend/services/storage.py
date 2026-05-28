@@ -158,7 +158,8 @@ class StorageService:
 
         Caller iterates `resp["Body"].iter_chunks(...)` and reads `resp["ContentLength"]`.
         Returns None when storage is disabled or the key is missing (NoSuchKey).
-        Raises StorageBackendError on network/credentials/bucket failures.
+        Raises StorageBackendError on network/credentials/bucket failures
+        (EndpointConnectionError, NoCredentialsError, etc. — these have no `.response`).
         """
         if not self.enabled:
             return None
@@ -166,7 +167,10 @@ class StorageService:
             s3 = self._get_s3()
             return s3.get_object(Bucket=self._bucket, Key=key)
         except Exception as e:
-            code = getattr(getattr(e, "response", None), "get", lambda *_: None)("Error", {}).get("Code", "")
+            resp = getattr(e, "response", None)
+            code = ""
+            if isinstance(resp, dict):
+                code = (resp.get("Error") or {}).get("Code", "")
             if code in {"NoSuchKey", "404", "NotFound"}:
                 logger.debug(f"Stream miss ({key}): {e}")
                 return None

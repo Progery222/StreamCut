@@ -320,20 +320,29 @@ LAN IP сервера недоступен из браузера через SSH-
 
 ### Retention
 
-Сейчас в коде есть **два** ключа жизни шортсов:
+В коде есть два независимых env-ключа:
 
-| Ключ | Назначение | Default | Что регулирует |
-|---|---|---|---|
-| `FILE_MAX_AGE_HOURS` | mtime-based cleanup | 24 | **локальные** файлы в `storage/processed/`, `storage/downloads/`, `storage/temp/`, `storage/cache/` |
-| `JOB_STATE_TTL_SECONDS` | Redis TTL для job-state | 86400 (24h) | косвенно — MinIO `processed/<folder>/`. Cleanup удаляет MinIO-префикс **только** когда соответствующий Redis-ключ `job:*:state` истёк И локальная папка не существует |
+| Ключ | Default | Что регулирует |
+|---|---|---|
+| `FILE_MAX_AGE_HOURS` | 24 | mtime-based cleanup **локальных** файлов в `storage/processed/`, `storage/downloads/`, `storage/temp/`, `storage/cache/` |
+| `JOB_STATE_TTL_SECONDS` | 86400 (24h) | TTL Redis-ключа `job:*:state` (история job в UI) |
 
-На сервере с включённым MinIO **реальный срок жизни шортсов = `JOB_STATE_TTL_SECONDS`**, потому что
-worker не пишет файлы локально (storage backend пишет в MinIO). После истечения TTL Redis-ключа
-cleanup-задача удалит MinIO-префикс.
+**Важно про MinIO**: текущая `cleanup_files` ([worker.py:53-86](../../backend/worker.py#L53-L86)) удаляет
+MinIO-префикс `processed/<folder>/` **только** если Redis-ключ ещё жив и при этом локальная
+папка не существует. После истечения `JOB_STATE_TTL_SECONDS` Redis-ключ исчезает — cleanup до
+такого job-а больше не дойдёт, и **MinIO-объекты остаются в bucket навсегда**. Это известное
+ограничение; долгосрочное решение — либо переписать cleanup чтобы перечислять MinIO независимо,
+либо настроить lifecycle-rule MinIO на префикс `processed/`.
 
-Поднять оба до 7 дней:
+Поднять локальный retention до 7 дней:
 ```bash
 ssh atom@10.20.87.230 'echo -e "\nFILE_MAX_AGE_HOURS=168\nJOB_STATE_TTL_SECONDS=604800" >> ~/repos/streamcut/.env && docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d worker backend'
+```
+
+Опционально настроить MinIO lifecycle на удаление `processed/` через 7 дней (cleanup MinIO **до**
+того как Redis истечёт):
+```bash
+mc ilm rule add sc/atome-videos --prefix processed/ --expire-days 7 --insecure
 ```
 
 Cleanup-задача запускается по расписанию `cleanup_interval_hours` (Celery beat).

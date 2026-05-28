@@ -96,6 +96,8 @@ async def health():
     ),
 )
 async def get_file(key: str, _: str = Depends(get_current_user)):
+    # auth dep is soft-fail-to-"guest" today (matches other endpoints).
+    # Kept as the hook point for future per-user authorization; not a real boundary now.
     key = unquote(key).lstrip("/")
     if not key.startswith("processed/") or ".." in key.split("/"):
         raise HTTPException(status_code=400, detail="Invalid key")

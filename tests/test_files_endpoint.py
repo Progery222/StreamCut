@@ -105,6 +105,40 @@ def test_503_when_storage_backend_unavailable(client, enable_storage, monkeypatc
     assert resp.status_code == 503
 
 
+def test_stream_raises_backend_error_on_endpoint_failure(enable_storage, monkeypatch):
+    """Regression: exceptions lacking `.response` (EndpointConnectionError-style) must
+    raise StorageBackendError, not AttributeError. Tests storage.stream classifier."""
+    from services.storage import StorageService
+
+    class FakeClient:
+        def get_object(self, **_):
+            # Mimics botocore.exceptions.EndpointConnectionError — no `.response` attr
+            raise ConnectionError("Could not connect to the endpoint URL")
+
+    svc = StorageService()
+    monkeypatch.setattr(svc, "_get_s3", lambda: FakeClient())
+    with pytest.raises(StorageBackendError):
+        svc.stream("processed/x/short.mp4")
+
+
+def test_stream_returns_none_on_nosuchkey(enable_storage, monkeypatch):
+    """Regression: NoSuchKey-shaped ClientError must return None (404), not raise."""
+    from services.storage import StorageService
+
+    class NoSuchKeyError(Exception):
+        def __init__(self):
+            super().__init__("not found")
+            self.response = {"Error": {"Code": "NoSuchKey", "Message": "missing"}}
+
+    class FakeClient:
+        def get_object(self, **_):
+            raise NoSuchKeyError()
+
+    svc = StorageService()
+    monkeypatch.setattr(svc, "_get_s3", lambda: FakeClient())
+    assert svc.stream("processed/x/short.mp4") is None
+
+
 def test_falls_back_to_local_when_minio_disabled(client, disable_storage, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "storage_path", str(tmp_path), raising=False)
     processed = tmp_path / "processed"
