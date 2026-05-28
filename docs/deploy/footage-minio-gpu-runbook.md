@@ -320,12 +320,23 @@ LAN IP сервера недоступен из браузера через SSH-
 
 ### Retention
 
-`FILE_MAX_AGE_HOURS=168` в `.env` (7 дней). Cleanup-задача в Celery beat запускается каждый час и
-удаляет:
-- локальные файлы в `storage/processed/`, `storage/downloads/`, `storage/temp/`, `storage/cache/`
-- MinIO префиксы `processed/<folder>/` для job-ов чьи Redis state-ключи истекли
+Сейчас в коде есть **два** ключа жизни шортсов:
 
-Поднять/опустить срок жизни — изменить `FILE_MAX_AGE_HOURS` в `.env` и `docker compose ... up -d worker`.
+| Ключ | Назначение | Default | Что регулирует |
+|---|---|---|---|
+| `FILE_MAX_AGE_HOURS` | mtime-based cleanup | 24 | **локальные** файлы в `storage/processed/`, `storage/downloads/`, `storage/temp/`, `storage/cache/` |
+| `JOB_STATE_TTL_SECONDS` | Redis TTL для job-state | 86400 (24h) | косвенно — MinIO `processed/<folder>/`. Cleanup удаляет MinIO-префикс **только** когда соответствующий Redis-ключ `job:*:state` истёк И локальная папка не существует |
+
+На сервере с включённым MinIO **реальный срок жизни шортсов = `JOB_STATE_TTL_SECONDS`**, потому что
+worker не пишет файлы локально (storage backend пишет в MinIO). После истечения TTL Redis-ключа
+cleanup-задача удалит MinIO-префикс.
+
+Поднять оба до 7 дней:
+```bash
+ssh atom@10.20.87.230 'echo -e "\nFILE_MAX_AGE_HOURS=168\nJOB_STATE_TTL_SECONDS=604800" >> ~/repos/streamcut/.env && docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d worker backend'
+```
+
+Cleanup-задача запускается по расписанию `cleanup_interval_hours` (Celery beat).
 
 ---
 

@@ -24,7 +24,7 @@ from routers.posts import router as posts_router
 from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
 from services.jobs import JobService
-from services.storage import storage
+from services.storage import StorageBackendError, storage
 from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root
 from worker import celery_app
 
@@ -95,17 +95,20 @@ async def health():
         "Доступен только префикс `processed/` — footage_library, cache, downloads не отдаются."
     ),
 )
-async def get_file(key: str):
+async def get_file(key: str, _: str = Depends(get_current_user)):
     key = unquote(key).lstrip("/")
-    if not key.startswith("processed/"):
-        raise HTTPException(status_code=400, detail="Only 'processed/' keys allowed")
+    if not key.startswith("processed/") or ".." in key.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid key")
 
     filename = key.rsplit("/", 1)[-1]
     media_type = "video/mp4" if filename.lower().endswith(".mp4") else "application/octet-stream"
     disposition = f'attachment; filename="{filename}"'
 
     if storage.enabled:
-        obj = storage.stream(key)
+        try:
+            obj = storage.stream(key)
+        except StorageBackendError as exc:
+            raise HTTPException(status_code=503, detail="Storage backend unavailable") from exc
         if obj is None:
             raise HTTPException(status_code=404, detail=f"File not found: {key}")
         return StreamingResponse(
@@ -117,8 +120,11 @@ async def get_file(key: str):
             },
         )
 
-    local_path = settings.processed_path / key.removeprefix("processed/")
-    if not local_path.exists() or not local_path.is_file():
+    try:
+        local_path = resolve_under_root(settings.processed_path, key.removeprefix("processed/"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid key") from exc
+    if not local_path.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {key}")
     return FileResponse(local_path, media_type=media_type, filename=filename)
 

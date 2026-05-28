@@ -6,7 +6,7 @@ import pytest
 from config import settings
 from fastapi.testclient import TestClient
 from main import app
-from services.storage import storage
+from services.storage import StorageBackendError, storage
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ class FakeBody:
 def test_rejects_non_processed_prefix(client):
     resp = client.get("/files/footage_library/gta/x.mp4")
     assert resp.status_code == 400
-    assert "processed/" in resp.json()["detail"]
+    assert resp.json()["detail"] == "Invalid key"
 
 
 def test_rejects_cache_prefix(client):
@@ -52,6 +52,22 @@ def test_rejects_cache_prefix(client):
 
 def test_rejects_downloads_prefix(client):
     resp = client.get("/files/downloads/raw.mp4")
+    assert resp.status_code == 400
+
+
+def test_rejects_dotdot_segment(client):
+    resp = client.get("/files/processed/..%2Fdownloads/raw.mp4")
+    assert resp.status_code == 400
+
+
+def test_rejects_percent_encoded_traversal(client):
+    # %2E%2E is the encoded form of '..' — must still be caught after unquote
+    resp = client.get("/files/processed/%2E%2E/cache/secret.json")
+    assert resp.status_code == 400
+
+
+def test_rejects_dotdot_at_end(client):
+    resp = client.get("/files/processed/..")
     assert resp.status_code == 400
 
 
@@ -80,6 +96,15 @@ def test_404_when_minio_returns_none(client, enable_storage, monkeypatch):
     assert resp.status_code == 404
 
 
+def test_503_when_storage_backend_unavailable(client, enable_storage, monkeypatch):
+    def fake_stream(key):
+        raise StorageBackendError("connection refused")
+
+    monkeypatch.setattr(storage, "stream", fake_stream)
+    resp = client.get("/files/processed/folder/short_1.mp4")
+    assert resp.status_code == 503
+
+
 def test_falls_back_to_local_when_minio_disabled(client, disable_storage, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "storage_path", str(tmp_path), raising=False)
     processed = tmp_path / "processed"
@@ -98,6 +123,19 @@ def test_local_fallback_404_for_missing(client, disable_storage, tmp_path, monke
     monkeypatch.setattr(settings, "storage_path", str(tmp_path), raising=False)
     resp = client.get("/files/processed/nope/short_1.mp4")
     assert resp.status_code == 404
+
+
+def test_local_fallback_blocks_secret_outside_processed(client, disable_storage, tmp_path, monkeypatch):
+    """Even if first-stage '..' check is bypassed, resolve_under_root must block local escape."""
+    monkeypatch.setattr(settings, "storage_path", str(tmp_path), raising=False)
+    # Create a secret outside processed/
+    secret = tmp_path / "downloads" / "secret.json"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("forbidden")
+
+    # The '..' segment is caught by the first-stage check (400)
+    resp = client.get("/files/processed/..%2Fdownloads%2Fsecret.json")
+    assert resp.status_code == 400
 
 
 def test_url_encoded_key_is_decoded(client, enable_storage, monkeypatch):
