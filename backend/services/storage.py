@@ -146,6 +146,21 @@ class StorageService:
         except Exception:
             return None
 
+    def stream(self, key: str) -> dict | None:
+        """Return boto3 get_object response for streaming.
+
+        Caller iterates `resp["Body"].iter_chunks(...)` and reads `resp["ContentLength"]`.
+        Returns None when storage is disabled or key is missing.
+        """
+        if not self.enabled:
+            return None
+        try:
+            s3 = self._get_s3()
+            return s3.get_object(Bucket=self._bucket, Key=key)
+        except Exception as e:
+            logger.debug(f"Stream failed ({key}): {e}")
+            return None
+
     # ── Exists / Delete / List ───────────────────────────────────────────
 
     def exists(self, key: str) -> bool:

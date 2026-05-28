@@ -307,6 +307,28 @@ docker compose logs --since 5m worker | grep -E "Render:|Готово"
 
 ---
 
+## Скачивание шортсов
+
+Worker сохраняет шортсы в MinIO `atome-videos/processed/<safe_filename>/short_N_<slug>.mp4`. Backend
+проксирует их через endpoint `GET /files/{key:path}` — UI и любой клиент через SSH-туннель
+скачивают через `http://localhost:8092/files/processed/<safe_filename>/short_N.mp4`.
+
+Прямой MinIO URL (`https://10.25.172.208:9000/...`) НЕ возвращается фронту, потому что внутренний
+LAN IP сервера недоступен из браузера через SSH-туннель. Эндпоинт `/files/{key}` whitelist'ит
+только префикс `processed/` — попытка выкачать `footage_library/`, `cache/`, `downloads/` через
+этот же endpoint вернёт 400.
+
+### Retention
+
+`FILE_MAX_AGE_HOURS=168` в `.env` (7 дней). Cleanup-задача в Celery beat запускается каждый час и
+удаляет:
+- локальные файлы в `storage/processed/`, `storage/downloads/`, `storage/temp/`, `storage/cache/`
+- MinIO префиксы `processed/<folder>/` для job-ов чьи Redis state-ключи истекли
+
+Поднять/опустить срок жизни — изменить `FILE_MAX_AGE_HOURS` в `.env` и `docker compose ... up -d worker`.
+
+---
+
 ## Out of scope (future work)
 
 - Migrate `processed/` and `downloads/` to MinIO (current scope: footage only)

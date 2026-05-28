@@ -1079,13 +1079,14 @@ async def _render_shorts(
 
         storage_key = f"processed/{output_folder_name}/{output_filename}"
         if storage.enabled:
-            video_url = storage.upload(final_path, storage_key)
+            storage.upload(final_path, storage_key)
+            video_url = f"/files/{storage_key}"
         elif output_root_str:
-            # Custom output dir — nginx /storage alias doesn't reach it.
-            # Surface the real on-disk path; UI shows it for "open in Explorer".
+            # Custom output dir — backend has no read access, surface raw path
+            # so UI shows it for "open in Explorer". Not browser-streamable.
             video_url = f"file://{final_path}"
         else:
-            video_url = f"/storage/{output_folder_name}/{output_filename}"
+            video_url = f"/files/{storage_key}"
 
         return {
             "index": i + 1,
