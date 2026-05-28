@@ -406,27 +406,24 @@ async def download_zip(job_id: str, username: str = Depends(get_current_user)):
     import io
     import zipfile
 
-    from fastapi.responses import StreamingResponse
-    from services.storage import storage
-
+    job_dir, minio_prefix = job_service.get_job_storage_paths(job_id)
     buffer = io.BytesIO()
     found = False
 
-    # Try local files first
-    job_dir = settings.processed_path / job_id
+    # Try local files first (covers custom output_root from /jobs/local-batch)
     if job_dir.exists():
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
             for f in job_dir.iterdir():
                 if f.is_file() and f.suffix == ".mp4":
                     zf.write(f, f.name)
                     found = True
 
-    # Fall back to MinIO
+    # Fall back to MinIO using the same folder_name as worker uploaded under
     if not found and storage.enabled:
-        keys = storage.list_keys(f"processed/{job_id}/")
+        keys = storage.list_keys(minio_prefix)
         mp4_keys = [k for k in keys if k.endswith(".mp4")]
         if mp4_keys:
-            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
                 for key in mp4_keys:
                     data = storage.download_bytes(key)
                     if data:
@@ -454,18 +451,15 @@ async def download_zip(job_id: str, username: str = Depends(get_current_user)):
 async def delete_job(job_id: str, username: str = Depends(get_current_user)):
     job_service.ensure_job_owner(job_id, username)
 
-    # Delete local files
-    job_dir = settings.processed_path / job_id
+    job_dir, minio_prefix = job_service.get_job_storage_paths(job_id)
+
     if job_dir.exists():
         import shutil
 
         shutil.rmtree(job_dir)
 
-    # Delete from MinIO
-    from services.storage import storage
-
     if storage.enabled:
-        storage.delete_prefix(f"processed/{job_id}/")
+        storage.delete_prefix(minio_prefix)
 
     redis_client.delete(f"job:{job_id}:state")
     redis_client.delete(f"job:{job_id}:owner")
