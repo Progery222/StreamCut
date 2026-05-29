@@ -6,6 +6,10 @@ redis==5.0.4
 yt-dlp>=2025.3.31
 curl_cffi>=0.7.0,<0.15
 openai>=1.60.0
+# Local GPU transcription (faster-whisper runs on CUDA via CTranslate2).
+# ctranslate2>=4.6.3 is the first release with CUDA 12.8 / Blackwell sm_120 support.
+faster-whisper>=1.1.0
+ctranslate2>=4.6.3
 python-multipart==0.0.9
 pydantic==2.7.1
 pydantic-settings==2.3.0
