@@ -29,6 +29,9 @@ services:
       - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
       - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
       - ${LOCAL_OUTPUT_DIR:-./storage/processed}:/local_output:rw
+      # Persist HuggingFace cache (faster-whisper weights) across container recreation.
+      # Docker seeds a fresh named volume from the image, so the baked model survives.
+      - streamcut_hf_cache:/root/.cache/huggingface
     depends_on:
       - redis
     deploy:
@@ -39,3 +42,6 @@ services:
               count: 1
               capabilities: [gpu]
     command: celery -A worker worker --beat --loglevel=${CELERY_LOG_LEVEL:-info} --concurrency=${CELERY_CONCURRENCY:-2}
+
+volumes:
+  streamcut_hf_cache:

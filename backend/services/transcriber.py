@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import threading
 from pathlib import Path
 
 import httpx
@@ -14,10 +15,57 @@ _TRANSIENT_ERRORS = (APITimeoutError, APIConnectionError, httpx.TimeoutException
 
 logger = logging.getLogger(__name__)
 
-# Глобальный lock — только одна транскрипция за раз (Groq rate limit)
+# Глобальный lock — только одна транскрипция за раз (Groq rate limit).
+# Применяется ТОЛЬКО к API-пути; локальный GPU-путь не имеет rate limit.
 _redis = redis_lib.from_url(settings.redis_url)
 TRANSCRIBE_LOCK_KEY = "lock:transcribe"
 TRANSCRIBE_LOCK_TTL = settings.transcription_lock_ttl_seconds
+
+# Локальная faster-whisper модель: один экземпляр на процесс (Celery prefork форкает N процессов),
+# грузится лениво один раз. Семафор ограничивает число одновременных GPU-инференсов в процессе.
+_model_lock = threading.Lock()
+_whisper_model = None
+_whisper_failed = False
+_gpu_infer_semaphore = asyncio.Semaphore(settings.gpu_transcription_concurrency)
+
+
+def _resolve_device() -> tuple[str, str]:
+    """Возвращает (device, compute_type). device='auto' -> CUDA если доступна, иначе CPU/int8."""
+    device = settings.whisper_device
+    compute_type = settings.whisper_compute_type
+    if device == "auto":
+        try:
+            import ctranslate2
+
+            if ctranslate2.get_cuda_device_count() > 0:
+                return "cuda", compute_type
+        except Exception:
+            pass
+        return "cpu", "int8"
+    if device == "cpu" and compute_type not in {"int8", "int8_float32", "float32"}:
+        compute_type = "int8"
+    return device, compute_type
+
+
+def _get_local_model():
+    """Ленивый синглтон faster-whisper модели на процесс. None если загрузка не удалась."""
+    global _whisper_model, _whisper_failed
+    if _whisper_model is not None or _whisper_failed:
+        return _whisper_model
+    with _model_lock:
+        if _whisper_model is None and not _whisper_failed:
+            try:
+                from faster_whisper import WhisperModel
+
+                device, compute_type = _resolve_device()
+                logger.info(f"Загрузка faster-whisper: {settings.whisper_model} ({device}/{compute_type})")
+                _whisper_model = WhisperModel(settings.whisper_model, device=device, compute_type=compute_type)
+                logger.info("faster-whisper модель загружена")
+            except Exception as e:
+                logger.error(f"Не удалось загрузить faster-whisper, fallback на API: {e}")
+                _whisper_failed = True
+    return _whisper_model
+
 
 # OpenAI Whisper API: макс 25 МБ на файл
 # Нарезаем аудио на 10-минутные чанки (~5-8 МБ каждый)
@@ -26,7 +74,9 @@ CHUNK_DURATION_SEC = settings.transcription_chunk_duration_seconds
 
 class AudioTranscriber:
     def __init__(self, model_size: str = "medium"):
-        self.provider = settings.transcription_provider
+        self._use_local = settings.transcription_provider in {"local", "faster_whisper"}
+        # API-провайдер для пути API (или fallback, когда локальная модель недоступна).
+        self.provider = settings.transcription_fallback_provider if self._use_local else settings.transcription_provider
         if self.provider == "groq" and settings.groq_api_key:
             self.client = AsyncOpenAI(
                 api_key=settings.groq_api_key,
@@ -186,11 +236,64 @@ class AudioTranscriber:
         video_path: Path,
         language: str = "auto",
     ) -> list[TranscriptSegment]:
+        if self._use_local:
+            model = _get_local_model()
+            if model is not None:
+                return await self._transcribe_local(model, video_path, language)
+            logger.warning("Локальная whisper-модель недоступна, fallback на API-транскрипцию")
+
+        # API-путь: глобальный lock актуален из-за rate limit Groq/OpenAI.
         await self._acquire_lock(str(video_path.stem))
         try:
             return await self._transcribe_inner(video_path, language)
         finally:
             self._release_lock()
+
+    async def _transcribe_local(
+        self,
+        model,
+        video_path: Path,
+        language: str = "auto",
+    ) -> list[TranscriptSegment]:
+        """Локальная транскрипция на GPU. CT2 блокирующий (C++), гоняем в thread executor."""
+        lang = None if language == "auto" else language
+        loop = asyncio.get_event_loop()
+        async with _gpu_infer_semaphore:
+            return await loop.run_in_executor(None, self._run_local_sync, model, video_path, lang)
+
+    def _run_local_sync(
+        self,
+        model,
+        video_path: Path,
+        lang: str | None,
+    ) -> list[TranscriptSegment]:
+        # faster-whisper сам декодирует медиа (ffmpeg/av -> 16кГц моно), чанкинг не нужен.
+        seg_iter, info = model.transcribe(
+            str(video_path),
+            language=lang,
+            word_timestamps=True,
+            vad_filter=settings.whisper_vad_filter,
+            beam_size=settings.whisper_beam_size,
+        )
+        logger.info(f"Локальная транскрипция: язык={info.language}, длительность={info.duration:.0f}с")
+
+        segments: list[TranscriptSegment] = []
+        for seg in seg_iter:
+            words = [
+                WordTimestamp(word=w.word.strip(), start=round(w.start, 2), end=round(w.end, 2))
+                for w in (seg.words or [])
+            ] or None
+            segments.append(
+                TranscriptSegment(
+                    start=round(seg.start, 2),
+                    end=round(seg.end, 2),
+                    text=seg.text.strip(),
+                    words=words,
+                    no_speech_prob=seg.no_speech_prob,
+                )
+            )
+        logger.info(f"Локальная транскрипция завершена: {len(segments)} сегментов")
+        return segments
 
     async def _transcribe_chunk(
         self,
