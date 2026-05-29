@@ -202,21 +202,29 @@ def process_video(self, job_id: str, url: str, options: dict):
         loop.close()
 
 
+LOCAL_BATCH_SLOT_TTL = 7200  # seconds; auto-expires a slot if a worker crashes holding it
+
+
 async def _process_video_async(job_id: str, url: str, options: dict):
     local_batch_id = options.get("local_batch_id")
-    lock_key = "local_batch:lock"
-    lock_acquired = False
+    batch_slot: str | None = None
 
-    if local_batch_id:
+    # Counting semaphore over N Redis slots: up to settings.local_batch_concurrency local-folder
+    # jobs run in parallel (0 = no batch limit, bounded only by CELERY_CONCURRENCY).
+    if local_batch_id and settings.local_batch_concurrency > 0:
         update_job_state(
             job_id,
             "pending",
             0,
             "В очереди локального батча, ожидание...",
         )
-        while not lock_acquired:
-            lock_acquired = bool(_redis.set(lock_key, job_id, nx=True, ex=7200))
-            if not lock_acquired:
+        while batch_slot is None:
+            for i in range(settings.local_batch_concurrency):
+                slot_key = f"local_batch:slot:{i}"
+                if _redis.set(slot_key, job_id, nx=True, ex=LOCAL_BATCH_SLOT_TTL):
+                    batch_slot = slot_key
+                    break
+            if batch_slot is None:
                 await asyncio.sleep(2)
 
     try:
@@ -227,10 +235,10 @@ async def _process_video_async(job_id: str, url: str, options: dict):
             return await _pipeline_both(job_id, url, options)
         return await _pipeline_shorts(job_id, url, options)
     finally:
-        if lock_acquired:
-            holder = _redis.get(lock_key)
+        if batch_slot is not None:
+            holder = _redis.get(batch_slot)
             if holder and holder.decode() == job_id:
-                _redis.delete(lock_key)
+                _redis.delete(batch_slot)
 
 
 async def _pipeline_shorts(job_id: str, url: str, options: dict):

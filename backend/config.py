@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     whisper_vad_filter: bool = True
     gpu_transcription_concurrency: int = 1  # concurrent GPU inferences per worker process
     transcription_fallback_provider: str = "openai"  # used when local model unavailable
+    # Max local-folder batch jobs processed in parallel (0 = no limit, bounded by CELERY_CONCURRENCY)
+    local_batch_concurrency: int = 2
     max_shorts: int = 7
     min_short_duration: int = 15
     max_short_duration: int = 60
