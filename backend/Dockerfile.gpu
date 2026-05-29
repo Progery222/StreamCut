@@ -15,9 +15,12 @@ ENV PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu128
 COPY requirements.txt ./
 # When built from repo root context, backend/requirements.txt may exist
 RUN if [ -f backend/requirements.txt ]; then cp backend/requirements.txt requirements.txt; fi
-# Install CUDA-enabled PyTorch for GPU acceleration (YOLOv8, MediaPipe)
+# Install CUDA-enabled PyTorch for GPU acceleration (YOLOv8, MediaPipe).
+# Use --index-url (not extra) to FORCE the cu128 build: PyPI's default torch is a cu13
+# wheel that pulls nvidia-cudnn-cu13, which then collides with CTranslate2's cu12 cuDNN
+# in the same process (two cuDNN majors -> SIGSEGV when YOLO loads after whisper).
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir torch torchvision \
+    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu128 torch torchvision \
     && pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir \
         "openai>=1.60.0" \
@@ -34,9 +37,9 @@ RUN pip install --no-cache-dir --upgrade pip \
         "google-genai>=1.0.0" \
         "boto3>=1.34.0"
 
-# CTranslate2 (faster-whisper backend) dlopen's cuDNN 9 / cuBLAS at runtime. On the slim
-# image there is no system CUDA, so expose the pip-provided libs on the loader path.
-RUN pip install --no-cache-dir "nvidia-cudnn-cu12>=9" "nvidia-cublas-cu12"
+# CTranslate2 (faster-whisper backend) dlopen's cuDNN 9 / cuBLAS at runtime. The cu128 torch
+# wheel already pulls nvidia-cudnn-cu12 / nvidia-cublas-cu12 as deps (shared with CTranslate2 —
+# a single cuDNN, no conflict). Just expose them on the loader path for CTranslate2's dlopen.
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:${LD_LIBRARY_PATH}
 
 COPY . .
