@@ -54,34 +54,14 @@ _redis = redis_lib.from_url(settings.redis_url)
 def cleanup_files():
     max_age = settings.file_max_age_hours
 
+    # Age-based cleanup of LOCAL working files only. We deliberately do NOT delete
+    # MinIO objects or Redis job state here: the previous "if local folder missing ->
+    # delete processed/{folder}/ in MinIO" heuristic destroyed shorts of local-folder
+    # batch jobs (whose output never lives under processed_path), with no age guard.
+    # MinIO retention, if needed, must be a bucket lifecycle rule — not this task.
     for d in [settings.processed_path, settings.downloads_path, settings.temp_path, settings.cache_path]:
         if d.exists():
             cleanup_old_files(d, max_age)
-
-    for key in _redis.scan_iter("job:*:state"):
-        job_id = key.decode().split(":")[1]
-        raw_state = _redis.get(key)
-        folder_name = job_id
-        output_root_from_state: Path | None = None
-        if raw_state:
-            try:
-                state = json.loads(raw_state.decode() if isinstance(raw_state, bytes) else raw_state)
-                folder_name = state.get("output_folder_name") or job_id
-                raw_root = state.get("output_root")
-                if raw_root:
-                    output_root_from_state = Path(raw_root)
-            except json.JSONDecodeError:
-                pass
-        root_dir = output_root_from_state or settings.processed_path
-        job_dir = root_dir / folder_name
-        if not job_dir.exists():
-            # Also clean up MinIO processed files for orphaned jobs
-            from services.storage import storage
-
-            if storage.enabled:
-                storage.delete_prefix(f"processed/{folder_name}/")
-            _redis.delete(key)
-            _redis.delete(f"job:{job_id}:owner")
 
     logger.info(f"Cleanup completed: max_age={max_age}h")
 
