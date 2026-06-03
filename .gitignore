@@ -18,6 +18,9 @@ celerybeat-schedule
 .claude/
 .mcp.json
 
+# OMC (oh-my-claudecode) local state
+.omc/
+
 # ruflo
 .claude-flow/
 
