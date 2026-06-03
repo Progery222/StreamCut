@@ -1,10 +1,60 @@
 import hashlib
+import logging
 import re
+import subprocess
+import time
 from pathlib import Path
 
 from config import settings
 
+logger = logging.getLogger(__name__)
+
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+
+# Runtime NVENC availability, re-probed periodically. GPU access on shared hosts can vanish
+# mid-run (e.g. a host `systemctl daemon-reload` strips the NVIDIA device cgroup from running
+# containers), so a one-time startup check is not enough.
+_NVENC_PROBE_TTL_SEC = 60.0
+_nvenc_state: dict[str, float | bool | None] = {"ok": None, "ts": 0.0}
+
+
+def _nvenc_usable() -> bool:
+    """True if h264_nvenc can actually encode right now. Result cached for _NVENC_PROBE_TTL_SEC."""
+    now = time.monotonic()
+    cached = _nvenc_state["ok"]
+    if cached is not None and now - _nvenc_state["ts"] < _NVENC_PROBE_TTL_SEC:
+        return cached
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x256:d=0.1",
+                "-c:v",
+                "h264_nvenc",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            timeout=15,
+        )
+        ok = proc.returncode == 0
+    except Exception:
+        ok = False
+    if ok != cached:
+        if ok:
+            logger.info("NVENC available — rendering on GPU (h264_nvenc)")
+        else:
+            logger.warning("NVENC unavailable — rendering falls back to CPU (libx264)")
+    _nvenc_state["ok"] = ok
+    _nvenc_state["ts"] = now
+    return ok
 
 
 def ffmpeg_video_codec_args(crf: int = 23, preset: str = "fast") -> list[str]:
@@ -12,8 +62,11 @@ def ffmpeg_video_codec_args(crf: int = 23, preset: str = "fast") -> list[str]:
 
     `crf`/`preset` apply to libx264 path; NVENC uses `gpu_encoder_preset`/`gpu_encoder_cq` from settings.
     Inserts `-pix_fmt yuv420p` on the NVENC path for broad player compatibility.
+
+    Even with USE_GPU_ENCODER=true, falls back to libx264 when NVENC is not currently usable, so a
+    lost GPU degrades renders to CPU instead of hard-failing the whole job.
     """
-    if settings.use_gpu_encoder:
+    if settings.use_gpu_encoder and _nvenc_usable():
         return [
             "-c:v",
             "h264_nvenc",
