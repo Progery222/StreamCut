@@ -10,6 +10,7 @@ from uuid import uuid4
 import redis as redis_lib
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import task_revoked
 from config import settings
 from models.schemas import PostItem, SavedPostCollection, TranscriptSegment
 from services.analyzer import MomentAnalyzer
@@ -48,6 +49,27 @@ celery_app.conf.update(
 )
 
 _redis = redis_lib.from_url(settings.redis_url)
+
+
+def _release_batch_slot(job_id: str) -> None:
+    """Release any local-batch slot held by job_id. Idempotent; safe to call more than once."""
+    if settings.local_batch_concurrency <= 0:
+        return
+    for i in range(settings.local_batch_concurrency):
+        key = f"local_batch:slot:{i}"
+        holder = _redis.get(key)
+        if holder and holder.decode() == job_id:
+            _redis.delete(key)
+
+
+@task_revoked.connect
+def _release_slot_on_revoke(request=None, **_kwargs):
+    """`revoke --terminate` SIGTERMs the child mid-task, so the `finally` slot release in
+    _process_video_async may never run, leaving the slot held until its TTL (deadlocking the
+    next batch). This fires in the MainProcess on revoke and frees the slot reliably."""
+    job_id = getattr(request, "id", None)
+    if job_id:
+        _release_batch_slot(job_id)
 
 
 @celery_app.task(name="cleanup_files")
@@ -216,9 +238,7 @@ async def _process_video_async(job_id: str, url: str, options: dict):
         return await _pipeline_shorts(job_id, url, options)
     finally:
         if batch_slot is not None:
-            holder = _redis.get(batch_slot)
-            if holder and holder.decode() == job_id:
-                _redis.delete(batch_slot)
+            _release_batch_slot(job_id)
 
 
 async def _pipeline_shorts(job_id: str, url: str, options: dict):

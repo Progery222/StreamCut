@@ -42,10 +42,9 @@ RUN pip install --no-cache-dir --upgrade pip \
 # a single cuDNN, no conflict). Just expose them on the loader path for CTranslate2's dlopen.
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:${LD_LIBRARY_PATH}
 
-COPY . .
-
-# When Railway builds with repo root as context, main.py ends up in backend/
-RUN if [ -f backend/main.py ]; then cp -r backend/* . ; fi
+# Bake models BEFORE copying the app code. These layers depend only on the installed packages,
+# so an app-code change no longer invalidates them and re-triggers the multi-GB YOLO + whisper
+# downloads on every rebuild (otherwise a one-line code edit forces a ~1.5GB HF re-download).
 
 # Download YOLO model during build
 RUN python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"
@@ -53,6 +52,11 @@ RUN python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"
 # Bake faster-whisper model into the image (CPU device here just downloads the CT2 weights
 # into the HF cache so the first real job isn't blocked on a multi-GB download).
 RUN python -c "from faster_whisper import WhisperModel; WhisperModel('large-v3', device='cpu', compute_type='int8')"
+
+COPY . .
+
+# When Railway builds with repo root as context, main.py ends up in backend/
+RUN if [ -f backend/main.py ]; then cp -r backend/* . ; fi
 
 RUN mkdir -p /app/storage/downloads /app/storage/processed /app/storage/temp
 
