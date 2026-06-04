@@ -95,8 +95,11 @@ class AudioTranscriber:
             self.model_name = settings.openai_whisper_model
             logger.info("Транскрипция: OpenAI Whisper")
 
-        # Fallback на OpenAI если Groq rate limit
-        self._has_openai_fallback = self.provider == "groq" and settings.openai_api_key
+        # Optional secondary fallback to OpenAI when Groq is exhausted. OFF by default: OpenAI Whisper
+        # is paid, and silently spending on it when Groq is down is exactly what we must avoid.
+        self._has_openai_fallback = (
+            settings.transcription_allow_openai_fallback and self.provider == "groq" and bool(settings.openai_api_key)
+        )
         if self._has_openai_fallback:
             self._fallback_client = AsyncOpenAI(
                 api_key=settings.openai_api_key,

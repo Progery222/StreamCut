@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     whisper_vad_filter: bool = True
     gpu_transcription_concurrency: int = 1  # concurrent GPU inferences per worker process
     transcription_fallback_provider: str = "openai"  # used when local model unavailable
+    # Never auto-fall back to the PAID OpenAI Whisper API for audio. Keep False so the chain is
+    # local faster-whisper -> Groq -> fail, instead of silently spending on OpenAI when Groq is down.
+    transcription_allow_openai_fallback: bool = False
     # Max local-folder batch jobs processed in parallel (0 = no limit, bounded by CELERY_CONCURRENCY)
     local_batch_concurrency: int = 2
     max_shorts: int = 7
