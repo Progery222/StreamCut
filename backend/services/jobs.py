@@ -454,8 +454,31 @@ class JobService:
         return {"batch_id": batch_id, "jobs": jobs, "total": len(jobs), "completed": completed}
 
     def count_active_jobs(self) -> int:
-        # O(1) SCARD on the maintained active-job set (was an O(all-jobs) SCAN + per-key GET).
-        return int(self.redis.scard(ACTIVE_JOBS_KEY))
+        # Self-healing count over the active-job set. A raw SCARD would leak: when a worker is
+        # SIGKILL'd mid-job (container recreate/crash), update_job_state's SREM never runs, and
+        # once the job state TTL-expires the orphan inflates this count forever — 429'ing every
+        # new submission. So validate each member against its real state and prune orphans
+        # (missing/terminal), mirroring list_user_jobs' stale cleanup.
+        job_ids = self._decode_many(self.redis.smembers(ACTIVE_JOBS_KEY))
+        if not job_ids:
+            return 0
+        states = self.redis.mget([f"job:{jid}:state" for jid in job_ids])
+        active = 0
+        stale = []
+        for jid, raw in zip(job_ids, states, strict=False):
+            if not raw:
+                stale.append(jid)  # state TTL-expired or never written
+                continue
+            try:
+                if json.loads(raw).get("status") in TERMINAL_STATUSES:
+                    stale.append(jid)  # done/error but never SREM'd (killed before terminal write)
+                else:
+                    active += 1
+            except (json.JSONDecodeError, TypeError):
+                stale.append(jid)
+        if stale:
+            self.redis.srem(ACTIVE_JOBS_KEY, *stale)
+        return active
 
     @staticmethod
     def _decode_many(values: Iterable[bytes | str]) -> list[str]:

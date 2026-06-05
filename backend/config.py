@@ -47,9 +47,12 @@ class Settings(BaseSettings):
     request_max_batch_urls: int = 50
     request_max_url_length: int = 4096
     request_max_duration_seconds: int = 3600
-    # Admission control / backpressure for the shared GPU box.
-    request_max_active_jobs: int = 8  # global cap on non-terminal jobs; excess submissions get HTTP 429
-    request_max_active_jobs_per_user: int = 3
+    # Admission control / backpressure for the shared GPU box. These cap QUEUE DEPTH, not
+    # concurrency — real parallelism is bounded by CELERY_CONCURRENCY + the GPU gate, so queued
+    # jobs just wait. Sized to fit a full batch (schema max 50 items) so a batch is never rejected
+    # by its own size. Lower them in .env for stricter multi-user fairness.
+    request_max_active_jobs: int = 60  # global cap on non-terminal jobs; excess submissions get HTTP 429
+    request_max_active_jobs_per_user: int = 50
     # Per-IP rate limits (requests/minute). Protect bcrypt (/auth/*) and yt-dlp (/video-info) from abuse.
     rate_limit_auth_per_minute: int = 10
     rate_limit_video_info_per_minute: int = 20
