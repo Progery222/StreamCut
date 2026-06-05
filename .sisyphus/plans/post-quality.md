@@ -559,7 +559,7 @@ Max Concurrent: 4
   - Copy modified files to server: `backend/services/post_generator.py`, `frontend/app.js`
   - Restart backend and worker containers: `docker compose restart backend worker`
   - Also restart nginx for frontend changes: `docker compose restart nginx`
-  - Verify deployment health: `curl http://91.84.98.58/api/health`
+  - Verify deployment health: `curl http://<server>/api/health`
   - Run a test job with output_mode="posts" to verify:
     1. Non-speech segments are filtered (check logs)
     2. Theme extraction runs (check logs for "тема видео" or similar)
@@ -585,10 +585,10 @@ Max Concurrent: 4
   - **Blocked By**: Tasks 1, 5
 
   **References**:
-  - Server: `root@91.84.98.58:/root/streamcut/`
+  - Server: `root@<server>:/root/streamcut/`
   - `pscp` and `plink` tools available on local machine (used in previous deploys)
   - Docker restart: `cd /root/streamcut && docker compose restart backend worker nginx`
-  - Health check: `curl -s http://localhost:8000/health` (inside server) or `curl http://91.84.98.58/api/health` (external)
+  - Health check: `curl -s http://localhost:8000/health` (inside server) or `curl http://<server>/api/health` (external)
 
   **Acceptance Criteria**:
   - [ ] All containers restarted successfully
@@ -603,10 +603,10 @@ Max Concurrent: 4
     Tool: Bash (curl)
     Preconditions: Files copied to server, containers restarted
     Steps:
-      1. pscp backend/services/post_generator.py root@91.84.98.58:/root/streamcut/backend/services/
-      2. pscp frontend/app.js root@91.84.98.58:/root/streamcut/frontend/
+      1. pscp backend/services/post_generator.py root@<server>:/root/streamcut/backend/services/
+      2. pscp frontend/app.js root@<server>:/root/streamcut/frontend/
       3. plink "cd /root/streamcut && docker compose restart backend worker nginx"
-      4. curl http://91.84.98.58/api/health
+      4. curl http://<server>/api/health
     Expected Result: Health check returns {"status": "ok"}
     Failure Indicators: Health check fails, containers crash
     Evidence: .sisyphus/evidence/task-6-deploy-health.txt
@@ -671,7 +671,7 @@ cd backend && uv run ruff check services/post_generator.py worker.py
 uv run pytest tests/ -v
 
 # Server health
-curl -s http://91.84.98.58/api/health | head -1
+curl -s http://<server>/api/health | head -1
 ```
 
 ### Final Checklist
