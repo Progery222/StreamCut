@@ -113,16 +113,6 @@ function logout() {
   showAuthModal();
 }
 
-// === Settings Toggle ===
-
-function toggleSettings() {
-  const panel = document.getElementById("settings-panel");
-  const chevron = document.getElementById("settings-chevron");
-  const isOpen = panel.style.display !== "none";
-  panel.style.display = isOpen ? "none" : "block";
-  chevron.classList.toggle("open", !isOpen);
-}
-
 // === Publishing ===
 
 async function loadConnections() {
