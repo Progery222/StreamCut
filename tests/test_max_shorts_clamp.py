@@ -1,7 +1,8 @@
 """Server-side max_shorts volume clamp on all three request models.
 
-The clamp prevents an 83GB MinIO buildup: 0 ("Максимум") no longer means unlimited,
-and any value above request_max_shorts_limit is capped instead of 422'd.
+0 ("Максимум") means unlimited (request_allow_unlimited_shorts defaults True), and any
+value above request_max_shorts_limit is capped to the limit instead of 422'd. The flag
+can be flipped off per-deploy to re-cap "Максимум" to the limit.
 """
 
 import pytest
@@ -39,16 +40,17 @@ def test_small_value_is_kept(model):
 
 
 @pytest.mark.parametrize("model", MODELS)
-def test_zero_clamps_to_limit_by_default(model):
+def test_zero_means_unlimited_by_default(model):
+    # 0 ("Максимум") = unlimited; request_allow_unlimited_shorts defaults True.
     req = _make(model, 0)
-    assert req.max_shorts == settings.request_max_shorts_limit
+    assert req.max_shorts == 0
 
 
 @pytest.mark.parametrize("model", MODELS)
-def test_zero_allows_unlimited_when_flag_set(model, monkeypatch):
-    monkeypatch.setattr(settings, "request_allow_unlimited_shorts", True, raising=False)
+def test_zero_clamps_to_limit_when_flag_disabled(model, monkeypatch):
+    monkeypatch.setattr(settings, "request_allow_unlimited_shorts", False, raising=False)
     req = _make(model, 0)
-    assert req.max_shorts == 0
+    assert req.max_shorts == settings.request_max_shorts_limit
 
 
 @pytest.mark.parametrize("model", MODELS)

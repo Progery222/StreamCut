@@ -312,9 +312,6 @@ async function startBatchProcessing(urls) {
   document.getElementById("results-section").style.display = "none";
   document.getElementById("error-section").style.display = "none";
 
-  const batchMaxN = parseInt(document.getElementById("max-shorts").value, 10);
-  const batchMaxShorts = Number.isFinite(batchMaxN) ? Math.min(Math.max(batchMaxN, 0), 15) : 5;
-
   try {
     const response = await fetch(`${API_BASE}/batch`, {
       method: "POST",
@@ -322,7 +319,7 @@ async function startBatchProcessing(urls) {
       body: JSON.stringify({
         urls,
         language: document.getElementById("language").value,
-        max_shorts: batchMaxShorts,
+        max_shorts: parseInt(document.getElementById("max-shorts").value, 10),
         caption_style: document.getElementById("caption-style").value,
         reframe_mode: document.getElementById("reframe-mode").value,
         add_music: document.getElementById("add-music").value,
@@ -475,8 +472,7 @@ async function startProcessing() {
   btn.disabled = true;
   startTime = Date.now();
   postsRendered = false;
-  const jobMaxN = parseInt(document.getElementById("max-shorts").value, 10);
-  currentMaxShorts = Number.isFinite(jobMaxN) ? Math.min(Math.max(jobMaxN, 0), 15) : 5;
+  currentMaxShorts = parseInt(document.getElementById("max-shorts").value, 10);
 
   document.getElementById("input-section").style.display = "none";
   document.getElementById("progress-section").style.display = "block";
@@ -1253,8 +1249,7 @@ function updateModeUI() {
 }
 
 function collectSettings() {
-  const n = parseInt(document.getElementById("max-shorts").value, 10);
-  const max_shorts = Number.isFinite(n) ? Math.min(Math.max(n, 0), 15) : 5;
+  const max_shorts = parseInt(document.getElementById("max-shorts").value, 10);
   return {
     language: document.getElementById("language").value,
     max_shorts,

@@ -42,8 +42,8 @@ class Settings(BaseSettings):
     max_short_duration: int = 60
     render_clip_concurrency: int = 3  # concurrent clips rendered per job (ffmpeg fan-out)
     request_default_max_shorts: int = 5
-    request_max_shorts_limit: int = 15
-    request_allow_unlimited_shorts: bool = False
+    request_max_shorts_limit: int = 50
+    request_allow_unlimited_shorts: bool = True
     request_max_batch_urls: int = 50
     request_max_url_length: int = 4096
     request_max_duration_seconds: int = 3600

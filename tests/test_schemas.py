@@ -80,10 +80,10 @@ def test_local_batch_rejects_too_many_files():
         CreateLocalBatchRequest(filenames=[f"f{i}.mp4" for i in range(51)])
 
 
-def test_local_batch_clamps_max_shorts_zero_to_limit():
-    # 0 ("Максимум") is clamped to the limit unless request_allow_unlimited_shorts is set.
+def test_local_batch_zero_means_unlimited():
+    # 0 ("Максимум") = unlimited; request_allow_unlimited_shorts defaults True.
     req = CreateLocalBatchRequest(filenames=["a.mp4"], max_shorts=0)
-    assert req.max_shorts == 15
+    assert req.max_shorts == 0
 
 
 def test_local_video_info_roundtrip():

@@ -5,10 +5,10 @@ from pydantic import ValidationError
 from services.analyzer import MomentAnalyzer
 
 
-def test_schema_clamps_zero_to_limit():
-    # 0 ("Максимум") is clamped to the limit unless request_allow_unlimited_shorts is set.
+def test_schema_zero_means_unlimited():
+    # 0 ("Максимум") = unlimited; request_allow_unlimited_shorts defaults True.
     req = CreateJobRequest(url="https://youtube.com/watch?v=test", max_shorts=0)
-    assert req.max_shorts == settings.request_max_shorts_limit
+    assert req.max_shorts == 0
 
 
 def test_schema_rejects_negative():
