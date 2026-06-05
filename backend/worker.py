@@ -1231,11 +1231,10 @@ async def _render_shorts(
         logger.info(f"[{job_id}] Шортс {i + 1}: {moment.start:.1f}s - {moment.end:.1f}s")
 
         clip_path = settings.temp_path / f"{job_id}_clip_{i}.mp4"
-        await cutter.cut_clip(video_path, moment.start, moment.end, clip_path)
-
         vertical_path = settings.temp_path / f"{job_id}_vertical_{i}.mp4"
 
         if footage_library is not None:
+            await cutter.cut_clip(video_path, moment.start, moment.end, clip_path)
             clip_dur = moment.end - moment.start
             footage_path = footage_library.pick(
                 duration=clip_dur,
@@ -1252,6 +1251,7 @@ async def _render_shorts(
                 footage=footage_path,
             )
         elif reframer:
+            await cutter.cut_clip(video_path, moment.start, moment.end, clip_path)
             clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
             if clip_h < clip_w:
                 loop = asyncio.get_event_loop()
@@ -1274,7 +1274,8 @@ async def _render_shorts(
             else:
                 await cutter.convert_to_vertical(clip_path, vertical_path)
         else:
-            await cutter.convert_to_vertical(clip_path, vertical_path)
+            # Default center path: cut + 9:16 in a single encode (no intermediate clip file).
+            await cutter.cut_and_convert_to_vertical(video_path, moment.start, moment.end, vertical_path)
 
         output_filename = f"short_{i + 1}_{_safe_filename(moment.title)}.mp4"
         final_path = job_output_dir / output_filename

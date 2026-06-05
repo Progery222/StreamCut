@@ -58,20 +58,23 @@ class VideoCutter:
 
         return output_path
 
+    @staticmethod
+    def _center_vertical_vf(width: int, height: int) -> str:
+        """9:16 filter for the default center path: pad if the source is already portrait,
+        else center-crop to 9:16, then scale to 1080x1920."""
+        if height > width:
+            return "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
+        target_w = int(height * 9 / 16)
+        x_offset = max(0, (width - target_w) // 2)
+        return f"crop={target_w}:{height}:{x_offset}:0,scale=1080:1920"
+
     async def convert_to_vertical(
         self,
         source: Path,
         output_path: Path,
     ) -> Path:
         width, height = await self._get_video_dimensions(source)
-        is_vertical = height > width
-
-        if is_vertical:
-            vf = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
-        else:
-            target_w = int(height * 9 / 16)
-            x_offset = max(0, (width - target_w) // 2)
-            vf = f"crop={target_w}:{height}:{x_offset}:0,scale=1080:1920"
+        vf = self._center_vertical_vf(width, height)
 
         cmd = [
             "ffmpeg",
@@ -98,6 +101,57 @@ class VideoCutter:
 
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg ошибка при конвертации: {stderr.decode()}")
+
+        return output_path
+
+    async def cut_and_convert_to_vertical(
+        self,
+        source: Path,
+        start: float,
+        end: float,
+        output_path: Path,
+    ) -> Path:
+        """Cut the segment AND apply the center 9:16 filter in ONE ffmpeg encode.
+
+        Saves a full re-encode vs cut_clip() -> convert_to_vertical(). Frame accuracy is
+        identical (input seeking + re-encode, same as cut_clip). Center path only — reframer
+        and footage paths still cut first because they analyse/composite the intermediate clip.
+        """
+        width, height = await self._get_video_dimensions(source)
+        vf = self._center_vertical_vf(width, height)
+        duration = end - start
+
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            str(start),
+            "-i",
+            str(source),
+            "-t",
+            str(duration),
+            "-vf",
+            vf,
+            *ffmpeg_video_codec_args(crf=23, preset="fast"),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-avoid_negative_ts",
+            "make_zero",
+            str(output_path),
+        ]
+
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
+
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg ошибка (cut+vertical): {stderr.decode()}")
 
         return output_path
 
