@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # Admission control / backpressure for the shared GPU box.
     request_max_active_jobs: int = 8  # global cap on non-terminal jobs; excess submissions get HTTP 429
     request_max_active_jobs_per_user: int = 3
+    # Per-IP rate limits (requests/minute). Protect bcrypt (/auth/*) and yt-dlp (/video-info) from abuse.
+    rate_limit_auth_per_minute: int = 10
+    rate_limit_video_info_per_minute: int = 20
+    auth_username_max_length: int = 64
+    auth_password_max_length: int = 128
     # Celery safety nets (a hung ffmpeg/yt-dlp must not wedge a 2-slot pool forever).
     celery_task_time_limit_seconds: int = 5400  # hard kill
     celery_task_soft_time_limit_seconds: int = 5100  # soft: pipeline try/except marks job error first

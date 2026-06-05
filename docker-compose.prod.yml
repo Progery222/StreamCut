@@ -24,6 +24,11 @@ services:
 
   backend:
     restart: unless-stopped
+    # Blast-radius caps so one overload self-throttles instead of OOM-killing a neighbour stack.
+    # Defaults are conservative — TUNE in .env to your host (see .env.example).
+    mem_limit: ${BACKEND_MEM_LIMIT:-1g}
+    cpus: ${BACKEND_CPUS:-2.0}
+    pids_limit: ${BACKEND_PIDS_LIMIT:-512}
     ports: !override
       - "${STREAMCUT_BACKEND_BIND:-127.0.0.1}:${STREAMCUT_BACKEND_HOST_PORT:-18003}:${STREAMCUT_BACKEND_CONTAINER_PORT:-8000}"
     volumes: !override
@@ -32,6 +37,13 @@ services:
 
   worker:
     restart: unless-stopped
+    # The worker is the heavy one (whisper + ffmpeg + models). mem_limit must exceed peak
+    # resident model VRAM-host-copy + ffmpeg buffers; pids_limit bounds runaway ffmpeg forks;
+    # shm_size for OpenCV/torch. TUNE to your host in .env (leave headroom for the ~10 stacks).
+    mem_limit: ${WORKER_MEM_LIMIT:-8g}
+    cpus: ${WORKER_CPUS:-4.0}
+    pids_limit: ${WORKER_PIDS_LIMIT:-1024}
+    shm_size: ${WORKER_SHM_SIZE:-1g}
     build:
       dockerfile: Dockerfile.gpu
     volumes: !override

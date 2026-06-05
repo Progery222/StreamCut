@@ -1,6 +1,9 @@
 server {
     listen 80;
 
+    # API takes only JSON (URLs/options) — bound request bodies so a giant POST can't tie up the worker.
+    client_max_body_size 16m;
+
     location / {
         root /usr/share/nginx/html;
         index index.html;
