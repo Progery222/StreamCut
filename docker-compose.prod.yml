@@ -33,6 +33,10 @@ services:
       - "${STREAMCUT_BACKEND_BIND:-127.0.0.1}:${STREAMCUT_BACKEND_HOST_PORT:-18003}:${STREAMCUT_BACKEND_CONTAINER_PORT:-8000}"
     volumes: !override
       - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
+      # Local-folder mode: scan source videos + write outputs. MUST be kept in this !override
+      # list — otherwise the prod overlay drops them and /local_videos vanishes in the container.
+      - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
+      - ${LOCAL_OUTPUT_DIR:-./storage/processed}:/local_output:rw
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "${STREAMCUT_BACKEND_CONTAINER_PORT:-8000}"]
 
   worker:
@@ -48,6 +52,11 @@ services:
       dockerfile: Dockerfile.gpu
     volumes: !override
       - ${STREAMCUT_STORAGE_DIR:-./storage}:${STORAGE_PATH:-/app/storage}
+      # Local-folder mode: scan source videos + write outputs (see backend note above).
+      - ${LOCAL_VIDEO_DIR:-./local_videos}:/local_videos:ro
+      - ${LOCAL_OUTPUT_DIR:-./storage/processed}:/local_output:rw
+      # Persist HuggingFace cache (faster-whisper weights) across recreation, as gpu.yml intends.
+      - streamcut_hf_cache:/root/.cache/huggingface
 
   nginx:
     restart: unless-stopped
