@@ -44,6 +44,9 @@ def _isolate_redis(monkeypatch):
             for k in keys:
                 self.data.pop(k, None)
 
+        def srem(self, _key, *_values):
+            return 0
+
         def scan_iter(self, _pattern):
             return iter([])
 

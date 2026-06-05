@@ -375,6 +375,7 @@ class MomentAnalyzer:
             return await _call_provider(user_prompt)
 
         all_moments = []
+        failed_chunks = 0
         chunk_start = 0
         chunk_idx = 0
         num_chunks = max(1, int(total_dur / CHUNK_DURATION))
@@ -415,6 +416,7 @@ class MomentAnalyzer:
                         data = self._parse_json_response(raw)
                     except (ValueError, json.JSONDecodeError):
                         logger.warning(f"Чанк {chunk_idx}: пропуск (нет JSON после retry)")
+                        failed_chunks += 1
                         chunk_start = chunk_end
                         chunk_idx += 1
                         continue
@@ -426,12 +428,17 @@ class MomentAnalyzer:
                 logger.info(f"Ollama чанк {chunk_idx}: найдено {len(chunk_moments)} моментов")
                 all_moments.extend(chunk_moments)
             except Exception as e:
-                logger.warning(f"Ollama чанк {chunk_idx} ошибка: {e}")
+                logger.warning(f"Чанк {chunk_idx} ошибка провайдера: {e}")
+                failed_chunks += 1
 
             chunk_start = chunk_end
             chunk_idx += 1
 
-        logger.info(f"Ollama всего из чанков: {len(all_moments)} моментов")
+        logger.info(f"Анализ: {len(all_moments)} моментов из чанков ({failed_chunks} чанков с ошибкой)")
+        # Don't disguise a transient AI overload as "no interesting moments" — that would burn the
+        # already-spent transcription/GPU time on a permanent failure. Surface a retryable message.
+        if not all_moments and failed_chunks > 0:
+            raise RuntimeError("AI-анализ временно недоступен (перегрузка/таймаут). Запустите задачу ещё раз.")
         return json.dumps({"moments": all_moments})
 
     @staticmethod

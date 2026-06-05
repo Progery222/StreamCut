@@ -52,6 +52,10 @@ _CHUNK_DURATION = 900  # 15 минут, как в analyzer.py
 
 class PostGenerator:
     def __init__(self):
+        # Bound the per-job LLM fan-out (chunks × 3 post types fire via asyncio.gather) so one
+        # job can't burst dozens of concurrent OpenAI calls into rate-limit backoff that then
+        # pins a Celery slot. Per-instance (created in the job's own event loop) on purpose.
+        self._llm_semaphore = asyncio.Semaphore(settings.analyzer_api_concurrency)
         self.provider = settings.analyzer_provider
         if self.provider == "ollama":
             import httpx
@@ -67,7 +71,15 @@ class PostGenerator:
             self.client = None
             logger.info("Генератор постов: Gemini 2.0 Flash")
         else:
-            self.client = AsyncOpenAI(api_key=settings.openai_api_key)
+            import httpx
+
+            # Mirror analyzer's client: a hung OpenAI socket must not pin a Celery slot for the
+            # SDK default 600s. Bounded timeout + retries.
+            self.client = AsyncOpenAI(
+                api_key=settings.openai_api_key,
+                timeout=httpx.Timeout(300.0, connect=30.0),
+                max_retries=3,
+            )
             logger.info("Генератор постов: OpenAI GPT-4o-mini")
 
     def _filter_speech(self, segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
@@ -436,14 +448,15 @@ class PostGenerator:
         return None
 
     async def _call_llm(self, system_prompt: str, user_prompt: str) -> str:
-        if self.provider == "gemini" and settings.gemini_api_key:
-            return await self._call_gemini(system_prompt, user_prompt)
-        elif self.provider == "ollama":
-            try:
-                return await self._call_ollama(system_prompt, user_prompt)
-            except Exception as e:
-                logger.warning("Failed to call Ollama: %s", e)
-        return await self._call_openai(system_prompt, user_prompt)
+        async with self._llm_semaphore:
+            if self.provider == "gemini" and settings.gemini_api_key:
+                return await self._call_gemini(system_prompt, user_prompt)
+            elif self.provider == "ollama":
+                try:
+                    return await self._call_ollama(system_prompt, user_prompt)
+                except Exception as e:
+                    logger.warning("Failed to call Ollama: %s", e)
+            return await self._call_openai(system_prompt, user_prompt)
 
     async def _call_openai(self, system_prompt: str, user_prompt: str) -> str:
         response = await self.client.chat.completions.create(

@@ -15,9 +15,12 @@
 services:
   redis:
     restart: unless-stopped
+    mem_limit: ${REDIS_MEM_LIMIT:-512m}
     volumes:
       - streamcut_redis_data:/data
-    command: redis-server --appendonly yes
+    # Bound broker/result/state memory and fail LOUDLY (noeviction) rather than silently dropping
+    # tasks if something runs away. Working set for a few users is small; 384mb is generous.
+    command: redis-server --appendonly yes --maxmemory ${REDIS_MAXMEMORY:-384mb} --maxmemory-policy noeviction
 
   backend:
     restart: unless-stopped

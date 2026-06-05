@@ -125,7 +125,10 @@ class VideoDownloader:
 
                         cache_path = self.output_dir / f"{url_hash}.{ext}"
                         if not cache_path.exists():
-                            shutil.copy2(path, cache_path)
+                            # Atomic publish: a concurrent same-URL job never reads a half-copied cache.
+                            tmp_cache = self.output_dir / f"{url_hash}.{ext}.{job_id}.tmp"
+                            shutil.copy2(path, tmp_cache)
+                            tmp_cache.replace(cache_path)
                         # Upload to MinIO cache
                         if storage.enabled:
                             try:
@@ -234,7 +237,10 @@ class VideoDownloader:
 
                     cache_path = self.output_dir / f"{url_hash}.{ext}"
                     if not cache_path.exists():
-                        shutil.copy2(path, cache_path)
+                        # Atomic publish: a concurrent same-URL job never reads a half-copied cache.
+                        tmp_cache = self.output_dir / f"{url_hash}.{ext}.{job_id}.tmp"
+                        shutil.copy2(path, tmp_cache)
+                        tmp_cache.replace(cache_path)
                     # Upload to MinIO cache
                     if storage.enabled:
                         try:

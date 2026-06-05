@@ -9,6 +9,9 @@ import redis as redis_lib
 from config import settings
 from models.schemas import TranscriptSegment, WordTimestamp
 from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
+from utils.helpers import communicate_with_timeout as _communicate
+
+from services.gpu_gate import gpu_slot
 
 _HTTP_TIMEOUT = httpx.Timeout(300.0, connect=30.0)
 _TRANSIENT_ERRORS = (APITimeoutError, APIConnectionError, httpx.TimeoutException, httpx.ConnectError)
@@ -22,11 +25,11 @@ TRANSCRIBE_LOCK_KEY = "lock:transcribe"
 TRANSCRIBE_LOCK_TTL = settings.transcription_lock_ttl_seconds
 
 # Локальная faster-whisper модель: один экземпляр на процесс (Celery prefork форкает N процессов),
-# грузится лениво один раз. Семафор ограничивает число одновременных GPU-инференсов в процессе.
+# грузится лениво один раз. Кросс-процессная сериализация GPU-инференса — через
+# services.gpu_gate.gpu_slot (Redis), т.к. asyncio.Semaphore не координирует prefork-процессы.
 _model_lock = threading.Lock()
 _whisper_model = None
 _whisper_failed = False
-_gpu_infer_semaphore = asyncio.Semaphore(settings.gpu_transcription_concurrency)
 
 
 def _resolve_device() -> tuple[str, str]:
@@ -123,7 +126,7 @@ class AudioTranscriber:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await proc.communicate()
+        stdout, _ = await _communicate(proc, "ffprobe")
         return float(stdout.decode().strip())
 
     async def _extract_audio_chunk(
@@ -158,7 +161,7 @@ class AudioTranscriber:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await proc.communicate()
+        _, stderr = await _communicate(proc, "ffmpeg")
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg ошибка: {stderr.decode()}")
         return output_path
@@ -238,11 +241,12 @@ class AudioTranscriber:
         self,
         video_path: Path,
         language: str = "auto",
+        job_id: str = "",
     ) -> list[TranscriptSegment]:
         if self._use_local:
             model = _get_local_model()
             if model is not None:
-                return await self._transcribe_local(model, video_path, language)
+                return await self._transcribe_local(model, video_path, language, job_id)
             logger.warning("Локальная whisper-модель недоступна, fallback на API-транскрипцию")
 
         # API-путь: глобальный lock актуален из-за rate limit Groq/OpenAI.
@@ -257,11 +261,15 @@ class AudioTranscriber:
         model,
         video_path: Path,
         language: str = "auto",
+        job_id: str = "",
     ) -> list[TranscriptSegment]:
-        """Локальная транскрипция на GPU. CT2 блокирующий (C++), гоняем в thread executor."""
+        """Локальная транскрипция на GPU. CT2 блокирующий (C++), гоняем в thread executor.
+
+        Кросс-процессный GPU-гейт (Redis) сериализует инференс между всеми prefork-воркерами.
+        """
         lang = None if language == "auto" else language
         loop = asyncio.get_event_loop()
-        async with _gpu_infer_semaphore:
+        async with gpu_slot(job_id or video_path.stem):
             return await loop.run_in_executor(None, self._run_local_sync, model, video_path, lang)
 
     def _run_local_sync(

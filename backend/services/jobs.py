@@ -22,6 +22,13 @@ from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root, safe_filename
 JOB_STATE_TTL_SECONDS = settings.job_state_ttl_seconds
 BATCH_TTL_SECONDS = settings.batch_ttl_seconds
 
+# Redis index sets — avoid O(all-jobs) scan_iter on every /jobs and /jobs/active-count call.
+ACTIVE_JOBS_KEY = "jobs:active"  # non-terminal job ids; SREM'd by worker.update_job_state on done/error
+
+
+def _user_jobs_key(username: str) -> str:
+    return f"user_jobs:{username}"
+
 
 def _decode(value: bytes | str | None) -> str | None:
     if value is None:
@@ -71,6 +78,37 @@ class JobService:
         self.redis = redis_client
         self.celery_app = celery_app
 
+    def _index_job(self, job_id: str, username: str) -> None:
+        """Register a new job in the per-user and global active-job index sets."""
+        self.redis.sadd(_user_jobs_key(username), job_id)
+        self.redis.sadd(ACTIVE_JOBS_KEY, job_id)
+
+    def count_user_active_jobs(self, username: str) -> int:
+        job_ids = self._decode_many(self.redis.smembers(_user_jobs_key(username)))
+        if not job_ids:
+            return 0
+        states = self.redis.mget([f"job:{jid}:state" for jid in job_ids])
+        active = 0
+        for raw in states:
+            if not raw:
+                continue
+            try:
+                if json.loads(raw).get("status") not in ("done", "error"):
+                    active += 1
+            except (json.JSONDecodeError, TypeError):
+                pass
+        return active
+
+    def check_admission(self, username: str, incoming: int = 1) -> None:
+        """Backpressure: reject submissions that would overload the shared GPU box (HTTP 429)."""
+        if self.count_active_jobs() + incoming > settings.request_max_active_jobs:
+            raise HTTPException(status_code=429, detail="Сервис занят обработкой, попробуйте через минуту")
+        if self.count_user_active_jobs(username) + incoming > settings.request_max_active_jobs_per_user:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Слишком много активных задач (лимит {settings.request_max_active_jobs_per_user}), дождитесь завершения",
+            )
+
     def ensure_job_owner(self, job_id: str, username: str) -> None:
         owner = _decode(self.redis.get(f"job:{job_id}:owner"))
         if owner and owner != username:
@@ -82,12 +120,14 @@ class JobService:
             raise HTTPException(status_code=403, detail="Нет доступа")
 
     def create_job(self, request: CreateJobRequest, username: str) -> JobResponse:
+        self.check_admission(username, incoming=1)
         job_id = str(uuid.uuid4())
         options = _request_options(request, username)
         options["srt_timecodes"] = request.srt_timecodes
 
         self.set_job_state(job_id, "pending", 0, "Задача создана, ожидает обработки")
         self.redis.set(f"job:{job_id}:owner", username)
+        self._index_job(job_id, username)
         self.enqueue_process_video(job_id, request.url, options)
 
         return JobResponse(
@@ -100,6 +140,7 @@ class JobService:
         )
 
     def create_batch(self, request: CreateBatchRequest, username: str) -> BatchResponse:
+        self.check_admission(username, incoming=len(request.urls))
         batch_id = str(uuid.uuid4())
         options = _request_options(request, username)
         jobs = []
@@ -108,6 +149,7 @@ class JobService:
             job_id = str(uuid.uuid4())
             self.set_job_state(job_id, "pending", 0, "В очереди")
             self.redis.set(f"job:{job_id}:owner", username)
+            self._index_job(job_id, username)
             self.redis.sadd(f"batch:{batch_id}", job_id)
             self.redis.setex(f"job:{job_id}:batch", BATCH_TTL_SECONDS, batch_id)
             self.enqueue_process_video(job_id, url, options)
@@ -208,11 +250,13 @@ class JobService:
             "output_root": str(output_root),
         }
 
+        self.check_admission(username, incoming=len(file_plan))
         jobs = []
         for raw_name, path, folder in file_plan:
             job_id = str(uuid.uuid4())
             self.set_job_state(job_id, "pending", 0, f"В очереди локального батча: {raw_name}")
             self.redis.set(f"job:{job_id}:owner", username)
+            self._index_job(job_id, username)
             self.redis.sadd(f"batch:{batch_id}", job_id)
             self.redis.setex(f"job:{job_id}:batch", BATCH_TTL_SECONDS, batch_id)
 
@@ -289,16 +333,20 @@ class JobService:
         return output_root / folder_name, f"processed/{folder_name}/"
 
     def list_user_jobs(self, username: str) -> list[JobResponse]:
+        # Read the per-user index set + one MGET, instead of scanning the whole keyspace.
+        job_ids = self._decode_many(self.redis.smembers(_user_jobs_key(username)))
+        if not job_ids:
+            return []
+        states = self.redis.mget([f"job:{jid}:state" for jid in job_ids])
         jobs = []
-        for key in self.redis.scan_iter("job:*:owner"):
-            if _decode(self.redis.get(key)) == username:
-                decoded_key = _decode(key)
-                if not decoded_key:
-                    continue
-                job_id = decoded_key.split(":")[1]
-                raw = self.redis.get(f"job:{job_id}:state")
-                if raw:
-                    jobs.append(_job_response(job_id, json.loads(raw)))
+        stale = []
+        for jid, raw in zip(job_ids, states, strict=False):
+            if raw:
+                jobs.append(_job_response(jid, json.loads(raw)))
+            else:
+                stale.append(jid)  # state TTL-expired; drop from index
+        if stale:
+            self.redis.srem(_user_jobs_key(username), *stale)
         return jobs
 
     def get_batch(self, batch_id: str, username: str) -> dict[str, Any]:
@@ -317,14 +365,8 @@ class JobService:
         return {"batch_id": batch_id, "jobs": jobs, "total": len(jobs), "completed": completed}
 
     def count_active_jobs(self) -> int:
-        count = 0
-        for key in self.redis.scan_iter("job:*:state"):
-            raw = self.redis.get(key)
-            if raw:
-                data = json.loads(raw)
-                if data.get("status") not in ("done", "error"):
-                    count += 1
-        return count
+        # O(1) SCARD on the maintained active-job set (was an O(all-jobs) SCAN + per-key GET).
+        return int(self.redis.scard(ACTIVE_JOBS_KEY))
 
     @staticmethod
     def _decode_many(values: Iterable[bytes | str]) -> list[str]:

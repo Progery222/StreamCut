@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import re
@@ -10,6 +11,22 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+
+
+async def communicate_with_timeout(proc, name: str = "subprocess", timeout: int | None = None):
+    """Await ``proc.communicate()`` bounded by a timeout; kill the process if it overruns.
+
+    A hung ffmpeg/ffprobe/yt-dlp must not wedge a Celery worker slot forever (only ~2 exist).
+    """
+    if timeout is None:
+        timeout = settings.ffmpeg_subprocess_timeout_seconds
+    try:
+        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"{name} timed out after {timeout}s") from None
+
 
 # Runtime NVENC availability, re-probed periodically. GPU access on shared hosts can vanish
 # mid-run (e.g. a host `systemctl daemon-reload` strips the NVIDIA device cgroup from running
@@ -108,17 +125,25 @@ def url_to_id(url: str) -> str:
 
 
 def cleanup_old_files(directory: Path, max_age_hours: int = 24):
+    import shutil
     import time
 
     cutoff = time.time() - (max_age_hours * 3600)
     for item in directory.iterdir():
-        if item.stat().st_mtime < cutoff:
+        # TOCTOU-safe: a concurrent job may delete a file between iterdir() and stat()/unlink().
+        # Skip such items instead of letting one FileNotFoundError abort the whole cleanup pass
+        # (which would let the disk slowly fill on the shared host).
+        try:
+            if item.stat().st_mtime >= cutoff:
+                continue
             if item.is_file():
-                item.unlink()
+                item.unlink(missing_ok=True)
             elif item.is_dir():
-                import shutil
-
-                shutil.rmtree(item)
+                shutil.rmtree(item, ignore_errors=True)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            logger.warning(f"cleanup_old_files: пропуск {item}: {e}")
 
 
 def cleanup_directory(directory: Path):

@@ -23,8 +23,20 @@ class FakeRedis:
     def sadd(self, key, value):
         self.sets.setdefault(key, set()).add(value)
 
+    def srem(self, key, *values):
+        s = self.sets.get(key)
+        if s:
+            for v in values:
+                s.discard(v)
+
+    def scard(self, key):
+        return len(self.sets.get(key, set()))
+
     def smembers(self, key):
         return self.sets.get(key, set())
+
+    def mget(self, keys):
+        return [self.values.get(k) for k in keys]
 
     def scan_iter(self, pattern):
         prefix = pattern.rstrip("*")

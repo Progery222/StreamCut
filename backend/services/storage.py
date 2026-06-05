@@ -72,7 +72,13 @@ class StorageService:
                 aws_access_key_id=self._access_key,
                 aws_secret_access_key=self._secret_key,
                 region_name="auto",
-                config=BotoConfig(signature_version="s3v4"),
+                config=BotoConfig(
+                    signature_version="s3v4",
+                    # Retry transient MinIO blips so a fully-rendered short isn't lost at upload,
+                    # and don't starve the cut/render thread pool on the default 10-conn pool.
+                    retries={"max_attempts": 5, "mode": "standard"},
+                    max_pool_connections=20,
+                ),
                 verify=verify_arg,
             )
             self._ensure_bucket()

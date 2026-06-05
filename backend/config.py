@@ -26,7 +26,12 @@ class Settings(BaseSettings):
     whisper_beam_size: int = 5
     whisper_vad_filter: bool = True
     gpu_transcription_concurrency: int = 1  # concurrent GPU inferences per worker process
-    transcription_fallback_provider: str = "openai"  # used when local model unavailable
+    # Cross-process GPU gate (Redis counting-semaphore). Caps TOTAL concurrent GPU work
+    # (whisper inference + YOLO reframer + NVENC encode) across ALL Celery prefork processes,
+    # which an in-process asyncio.Semaphore cannot do. See services/gpu_gate.py.
+    gpu_concurrency: int = 2  # total concurrent GPU operations across all worker processes
+    gpu_slot_ttl_seconds: int = 1800  # TTL backstop: auto-frees a slot if a holder dies mid-op
+    transcription_fallback_provider: str = "groq"  # used when local model unavailable (groq, never paid openai)
     # Never auto-fall back to the PAID OpenAI Whisper API for audio. Keep False so the chain is
     # local faster-whisper -> Groq -> fail, instead of silently spending on OpenAI when Groq is down.
     transcription_allow_openai_fallback: bool = False
@@ -35,11 +40,20 @@ class Settings(BaseSettings):
     max_shorts: int = 7
     min_short_duration: int = 15
     max_short_duration: int = 60
+    render_clip_concurrency: int = 3  # concurrent clips rendered per job (ffmpeg fan-out)
     request_default_max_shorts: int = 5
     request_max_shorts_limit: int = 50
     request_max_batch_urls: int = 50
     request_max_url_length: int = 4096
     request_max_duration_seconds: int = 3600
+    # Admission control / backpressure for the shared GPU box.
+    request_max_active_jobs: int = 8  # global cap on non-terminal jobs; excess submissions get HTTP 429
+    request_max_active_jobs_per_user: int = 3
+    # Celery safety nets (a hung ffmpeg/yt-dlp must not wedge a 2-slot pool forever).
+    celery_task_time_limit_seconds: int = 5400  # hard kill
+    celery_task_soft_time_limit_seconds: int = 5100  # soft: pipeline try/except marks job error first
+    celery_max_tasks_per_child: int = 40  # bound CUDA/Python memory growth across tasks
+    ffmpeg_subprocess_timeout_seconds: int = 1800  # per ffmpeg/ffprobe proc.communicate()
     posts_default_limit: int = 20
     posts_max_limit: int = 100
     jwt_secret: str = "change-me-in-production"
@@ -62,6 +76,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     transcription_provider: str = "openai"  # local | faster_whisper | openai | groq
     analyzer_provider: str = "openai"  # openai, gemini or ollama
+    analyzer_api_concurrency: int = 4  # max concurrent LLM calls per job (post_generator fan-out)
     analyzer_openai_model: str = "gpt-4o-mini"
     analyzer_gemini_model: str = "gemini-2.0-flash"
     ollama_base_url: str = "http://localhost:11434/v1"

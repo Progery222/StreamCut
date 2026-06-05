@@ -95,7 +95,7 @@ async def health():
         "Доступен только префикс `processed/` — footage_library, cache, downloads не отдаются."
     ),
 )
-async def get_file(key: str, _: str = Depends(get_current_user)):
+def get_file(key: str, _: str = Depends(get_current_user)):
     # auth dep is soft-fail-to-"guest" today (matches other endpoints).
     # Kept as the hook point for future per-user authorization; not a real boundary now.
     key = unquote(key).lstrip("/")
@@ -400,7 +400,7 @@ async def download_posts_txt(job_id: str, footer: str = "", username: str = Depe
     summary="Скачать клипы ZIP",
     description="Скачивает все готовые MP4-клипы задачи одним ZIP-архивом.",
 )
-async def download_zip(job_id: str, username: str = Depends(get_current_user)):
+def download_zip(job_id: str, username: str = Depends(get_current_user)):
     job_service.ensure_job_owner(job_id, username)
 
     import io
@@ -448,7 +448,7 @@ async def download_zip(job_id: str, username: str = Depends(get_current_user)):
     summary="Удалить задачу",
     description="Удаляет состояние задачи и сгенерированные файлы из локального или S3-совместимого хранилища.",
 )
-async def delete_job(job_id: str, username: str = Depends(get_current_user)):
+def delete_job(job_id: str, username: str = Depends(get_current_user)):
     job_service.ensure_job_owner(job_id, username)
 
     job_dir, minio_prefix = job_service.get_job_storage_paths(job_id)
@@ -463,6 +463,8 @@ async def delete_job(job_id: str, username: str = Depends(get_current_user)):
 
     redis_client.delete(f"job:{job_id}:state")
     redis_client.delete(f"job:{job_id}:owner")
+    redis_client.srem("jobs:active", job_id)
+    redis_client.srem(f"user_jobs:{username}", job_id)
     return {"message": "Задача удалена"}
 
 

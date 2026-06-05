@@ -18,11 +18,12 @@ from services.caption_renderer import CaptionRenderer
 from services.cutter import VideoCutter
 from services.downloader import VideoDownloader
 from services.footage_library import FootageLibrary
+from services.gpu_gate import gpu_slot, release_gpu_slots
 from services.post_generator import PostGenerator
 from services.reframer import SmartReframer
 from services.subtitle_extractor import SubtitleExtractor
 from services.transcriber import AudioTranscriber
-from utils.helpers import cleanup_directory, cleanup_old_files
+from utils.helpers import cleanup_old_files
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -40,6 +41,12 @@ celery_app.conf.update(
     accept_content=["json"],
     result_expires=settings.celery_result_expires_seconds,
     worker_prefetch_multiplier=1,
+    # Safety nets so one hung ffmpeg/yt-dlp/decode cannot wedge a 2-slot pool forever.
+    task_time_limit=settings.celery_task_time_limit_seconds,  # hard SIGKILL
+    task_soft_time_limit=settings.celery_task_soft_time_limit_seconds,  # raises into pipeline try/except first
+    task_acks_late=True,  # redeliver on worker crash (needs the idempotency guard below)
+    task_reject_on_worker_lost=True,
+    worker_max_tasks_per_child=settings.celery_max_tasks_per_child,  # bound CUDA/Python memory growth
     beat_schedule={
         "cleanup-old-files": {
             "task": "cleanup_files",
@@ -70,6 +77,7 @@ def _release_slot_on_revoke(request=None, **_kwargs):
     job_id = getattr(request, "id", None)
     if job_id:
         _release_batch_slot(job_id)
+        release_gpu_slots(job_id)
 
 
 @celery_app.task(name="cleanup_files")
@@ -148,6 +156,9 @@ def update_job_state(job_id: str, status: str, progress: int, message: str, **kw
         }
     )
     _redis.setex(key, settings.job_state_ttl_seconds, json.dumps(data))
+    if status in ("done", "error"):
+        # Keep the admission-control active set accurate (JobService.ACTIVE_JOBS_KEY).
+        _redis.srem("jobs:active", job_id)
 
 
 def _write_posts_to_state(job_id: str, posts: list[PostItem]):
@@ -193,12 +204,65 @@ def _save_posts_collection(job_id: str, username: str, posts: list[PostItem]) ->
     return collection_id
 
 
+async def _transcribe_with_singleflight(job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key):
+    """Transcribe with a Redis single-flight lock keyed on the transcription cache_key, so two
+    concurrent same-URL jobs don't both run Whisper on the scarce GPU. The job that loses the race
+    waits, then reads the winner's result from the cache instead of re-transcribing.
+    """
+    from services.storage import storage
+
+    def _read_cache() -> str | None:
+        if cache_file.exists():
+            return cache_file.read_text(encoding="utf-8")
+        if storage.enabled:
+            raw = storage.download_bytes(cache_s3_key)
+            if raw:
+                return raw.decode("utf-8")
+        return None
+
+    sf_lock = f"lock:transcribe:{cache_key}"
+    while not _redis.set(sf_lock, job_id, nx=True, ex=settings.transcription_lock_ttl_seconds):
+        # Another job is transcribing this URL — wait, then take its cached result.
+        await asyncio.sleep(2)
+        data = _read_cache()
+        if data:
+            try:
+                return [TranscriptSegment(**s) for s in json.loads(data)]
+            except Exception:
+                pass
+
+    try:
+        # Re-check under the lock: the previous holder may have written the cache between our
+        # cache-miss and acquiring the lock.
+        data = _read_cache()
+        if data:
+            try:
+                return [TranscriptSegment(**s) for s in json.loads(data)]
+            except Exception:
+                pass
+
+        segments = await transcriber.transcribe(video_path, language, job_id=job_id)
+        try:
+            cache_json = json.dumps([s.model_dump() for s in segments], ensure_ascii=False)
+            cache_file.write_text(cache_json, encoding="utf-8")
+            if storage.enabled:
+                storage.upload_bytes(cache_json.encode("utf-8"), cache_s3_key)
+            logger.info(f"[{job_id}] Транскрипция сохранена в кэш")
+        except Exception as e:
+            logger.warning(f"[{job_id}] Не удалось сохранить кэш: {e}")
+        return segments
+    finally:
+        val = _redis.get(sf_lock)
+        if val and (val.decode() if isinstance(val, bytes) else val) == job_id:
+            _redis.delete(sf_lock)
+
+
 @celery_app.task(bind=True, name="process_video")
 def process_video(self, job_id: str, url: str, options: dict):
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
-        result = loop.run_until_complete(_process_video_async(job_id, url, options))
+        result = loop.run_until_complete(_process_video_async(job_id, url, options, task=self))
         return result
     finally:
         loop.close()
@@ -207,27 +271,45 @@ def process_video(self, job_id: str, url: str, options: dict):
 LOCAL_BATCH_SLOT_TTL = 7200  # seconds; auto-expires a slot if a worker crashes holding it
 
 
-async def _process_video_async(job_id: str, url: str, options: dict):
+async def _process_video_async(job_id: str, url: str, options: dict, task=None):
+    # Idempotency: task_acks_late=True can redeliver a task after a worker crash/restart.
+    # If this job already finished, don't re-run the whole (GPU-heavy) pipeline.
+    existing = _redis.get(f"job:{job_id}:state")
+    if existing:
+        try:
+            st = json.loads(existing.decode() if isinstance(existing, bytes) else existing)
+            if st.get("status") == "done":
+                logger.info(f"[{job_id}] Уже завершён — пропуск (idempotent redelivery)")
+                return {"status": "done", **{k: st[k] for k in ("shorts", "posts") if k in st}}
+        except json.JSONDecodeError:
+            pass
+
     local_batch_id = options.get("local_batch_id")
     batch_slot: str | None = None
 
     # Counting semaphore over N Redis slots: up to settings.local_batch_concurrency local-folder
     # jobs run in parallel (0 = no batch limit, bounded only by CELERY_CONCURRENCY).
     if local_batch_id and settings.local_batch_concurrency > 0:
-        update_job_state(
-            job_id,
-            "pending",
-            0,
-            "В очереди локального батча, ожидание...",
-        )
-        while batch_slot is None:
-            for i in range(settings.local_batch_concurrency):
-                slot_key = f"local_batch:slot:{i}"
-                if _redis.set(slot_key, job_id, nx=True, ex=LOCAL_BATCH_SLOT_TTL):
-                    batch_slot = slot_key
-                    break
-            if batch_slot is None:
+        for i in range(settings.local_batch_concurrency):
+            slot_key = f"local_batch:slot:{i}"
+            if _redis.set(slot_key, job_id, nx=True, ex=LOCAL_BATCH_SLOT_TTL):
+                batch_slot = slot_key
+                break
+        if batch_slot is None:
+            # No free slot: requeue via Celery (releasing this worker slot) instead of
+            # busy-waiting in-task, which would tie up 1 of only CELERY_CONCURRENCY slots
+            # and can stall batches larger than the slot count.
+            update_job_state(job_id, "pending", 0, "В очереди локального батча, ожидание...")
+            if task is not None:
+                raise task.retry(countdown=5, max_retries=None)
+            # Fallback when not bound to a Celery task (e.g. direct call): cooperative wait.
+            while batch_slot is None:
                 await asyncio.sleep(2)
+                for i in range(settings.local_batch_concurrency):
+                    slot_key = f"local_batch:slot:{i}"
+                    if _redis.set(slot_key, job_id, nx=True, ex=LOCAL_BATCH_SLOT_TTL):
+                        batch_slot = slot_key
+                        break
 
     try:
         output_mode = options.get("output_mode", "shorts")
@@ -266,9 +348,9 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
             logger.info(f"[{job_id}] Используем готовый файл: {video_path}")
             done_steps.append("download")
         else:
-            # Clean up old downloads before fetching new video
-            cleanup_directory(settings.downloads_path)
-            logger.info(f"[{job_id}] Очистка папки downloads")
+            # NB: НЕ стираем общую папку downloads/ здесь — конкурентный джоб удалил бы
+            # недокачанный файл этого джоба. GC делает возрастной cleanup_files +
+            # delete_source_after_processing; кеш {url_hash} намеренно сохраняется для переиспользования.
 
             def on_download_progress(percent):
                 mapped = 2 + int(percent * 0.18)  # 2-20%
@@ -363,16 +445,9 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
                     steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
                 )
                 logger.info(f"[{job_id}] Транскрипция...")
-                segments = await transcriber.transcribe(video_path, language)
-
-                try:
-                    cache_json = json.dumps([s.model_dump() for s in segments], ensure_ascii=False)
-                    cache_file.write_text(cache_json, encoding="utf-8")
-                    if storage.enabled:
-                        storage.upload_bytes(cache_json.encode("utf-8"), cache_s3_key)
-                    logger.info(f"[{job_id}] Транскрипция сохранена в кэш")
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Не удалось сохранить кэш: {e}")
+                segments = await _transcribe_with_singleflight(
+                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+                )
 
         done_steps.append("transcribe")
         logger.info(f"[{job_id}] Транскрипция: {len(segments)} сегментов")
@@ -523,9 +598,7 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                 logger.info(f"[{job_id}] Используем готовый файл: {video_path}")
                 done_steps.append("download")
             else:
-                # Clean up old downloads before fetching new video
-                cleanup_directory(settings.downloads_path)
-                logger.info(f"[{job_id}] Очистка папки downloads")
+                # NB: НЕ стираем общую папку downloads/ (см. _pipeline_shorts) — гонка с конкурентным джобом.
                 downloader = VideoDownloader(settings.downloads_path)
 
                 def on_download_progress(percent):
@@ -596,16 +669,9 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
                     steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
                 )
                 logger.info(f"[{job_id}] Транскрипция...")
-                segments = await transcriber.transcribe(video_path, language)
-
-                try:
-                    cache_json = json.dumps([s.model_dump() for s in segments], ensure_ascii=False)
-                    cache_file.write_text(cache_json, encoding="utf-8")
-                    if storage.enabled:
-                        storage.upload_bytes(cache_json.encode("utf-8"), cache_s3_key)
-                    logger.info(f"[{job_id}] Транскрипция сохранена в кэш")
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Не удалось сохранить кэш: {e}")
+                segments = await _transcribe_with_singleflight(
+                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+                )
         else:
             # Subtitles succeeded — no download needed, mark as done
             update_job_state(
@@ -713,9 +779,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                     steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
                 )
         else:
-            # Clean up old downloads before fetching new video
-            cleanup_directory(settings.downloads_path)
-            logger.info(f"[{job_id}] Очистка папки downloads")
+            # NB: НЕ стираем общую папку downloads/ здесь — конкурентный джоб удалил бы
+            # недокачанный файл этого джоба. GC делает возрастной cleanup_files +
+            # delete_source_after_processing; кеш {url_hash} намеренно сохраняется для переиспользования.
 
             def on_download_progress(percent):
                 mapped = 2 + int(percent * 0.18)
@@ -802,16 +868,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                     steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
                 )
                 logger.info(f"[{job_id}] Транскрипция...")
-                segments = await transcriber.transcribe(video_path, language)
-
-                try:
-                    cache_json = json.dumps([s.model_dump() for s in segments], ensure_ascii=False)
-                    cache_file.write_text(cache_json, encoding="utf-8")
-                    if storage.enabled:
-                        storage.upload_bytes(cache_json.encode("utf-8"), cache_s3_key)
-                    logger.info(f"[{job_id}] Транскрипция сохранена в кэш")
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Не удалось сохранить кэш: {e}")
+                segments = await _transcribe_with_singleflight(
+                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+                )
 
         done_steps.append("transcribe")
         logger.info(f"[{job_id}] Транскрипция: {len(segments)} сегментов")
@@ -944,7 +1003,7 @@ async def _render_shorts(
     done_steps: list,
     steps: list,
 ) -> list:
-    cutter = VideoCutter(settings.temp_path, settings.processed_path)
+    cutter = VideoCutter(settings.temp_path, settings.processed_path, gpu_holder=job_id)
     renderer = CaptionRenderer()
     reframe_mode = options.get("reframe_mode", "center")
     reframer = SmartReframer() if reframe_mode == "ai" else None
@@ -1033,13 +1092,15 @@ async def _render_shorts(
                     logger.info(f"[{job_id}] Clip {i + 1}: talking head")
                     await cutter.convert_to_vertical_fit(clip_path, vertical_path)
                 else:
-                    face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
+                    async with gpu_slot(job_id):
+                        face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
                     if face_box:
                         logger.info(f"[{job_id}] Clip {i + 1}: split-screen")
                         await cutter.convert_to_vertical_split(clip_path, vertical_path, face_box, clip_w, clip_h)
                     else:
                         logger.info(f"[{job_id}] Clip {i + 1}: smart crop")
-                        keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
+                        async with gpu_slot(job_id):
+                            keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
                         crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
                         await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
             else:
@@ -1067,6 +1128,7 @@ async def _render_shorts(
             footage_layout=footage_layout,
             caption_position=caption_position,
             add_watermark=add_watermark,
+            gpu_holder=job_id,
         )
 
         clip_path.unlink(missing_ok=True)
@@ -1119,7 +1181,7 @@ async def _render_shorts(
         steps=_build_steps("cut", f"0/{total_moments}", done_steps, steps),
     )
 
-    semaphore = asyncio.Semaphore(3)
+    semaphore = asyncio.Semaphore(settings.render_clip_concurrency)
 
     async def limited_process(i, moment):
         async with semaphore:
@@ -1133,17 +1195,12 @@ async def _render_shorts(
 
     skip_download = options.get("skip_download", False)
     if not skip_download and settings.delete_source_after_processing:
+        # Delete only THIS job's source ({job_id}.*). The shared {url_hash} download cache is
+        # intentionally kept (a concurrent same-URL job may be reading it); age-based
+        # cleanup_files GCs it later.
         if video_path.exists():
             video_path.unlink(missing_ok=True)
             logger.info(f"[{job_id}] Source video deleted: {video_path}")
-
-        url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
-        for ext in ["mp4", "mkv", "webm", "avi"]:
-            cache_file = settings.downloads_path / f"{url_hash}.{ext}"
-            if cache_file.exists():
-                cache_file.unlink(missing_ok=True)
-                logger.info(f"[{job_id}] Cache file deleted: {cache_file}")
-                break
 
     # === Публикация (если запрошена) ===
     publish_targets = options.get("publish_targets") or []

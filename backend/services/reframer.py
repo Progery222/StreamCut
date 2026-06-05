@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -7,6 +8,22 @@ import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+# Process-level lazy singleton for the YOLO model (Celery prefork forks N processes; the
+# weights load once per process instead of once per job/SmartReframer instance).
+_yolo_lock = threading.Lock()
+_yolo_model = None
+
+
+def _get_yolo():
+    global _yolo_model
+    if _yolo_model is None:
+        with _yolo_lock:
+            if _yolo_model is None:
+                from ultralytics import YOLO
+
+                _yolo_model = YOLO("yolov8n.pt")
+    return _yolo_model
 
 
 @dataclass
@@ -19,15 +36,10 @@ class SmartReframer:
     def __init__(self, sample_fps: int = 3, ema_alpha: float = 0.15):
         self.sample_fps = sample_fps
         self.ema_alpha = ema_alpha
-        self._yolo_model = None
         self._face_detector = None
 
     def _load_yolo(self):
-        if self._yolo_model is None:
-            from ultralytics import YOLO
-
-            self._yolo_model = YOLO("yolov8n.pt")
-        return self._yolo_model
+        return _get_yolo()
 
     def _load_face_detector(self, force_new: bool = False):
         if self._face_detector is None or force_new:

@@ -4,7 +4,10 @@ from pathlib import Path
 
 from config import settings
 from models.schemas import TranscriptSegment
+from utils.helpers import communicate_with_timeout as _communicate
 from utils.helpers import ffmpeg_video_codec_args
+
+from services.gpu_gate import encode_gate
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +239,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         footage_layout: str = "none",
         caption_position: str = "auto",
         add_watermark: bool = True,
+        gpu_holder: str = "",
     ) -> Path:
         ass_path = video_path.parent / f"{video_path.stem}.ass"
 
@@ -362,18 +366,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             cmd.extend([*ffmpeg_video_codec_args(crf=20, preset="fast"), "-c:a", "copy", str(output_path)])
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             if use_music:
                 logger.warning(f"Music mix failed, retrying without: {stderr.decode()[:200]}")
                 return await self.render_captions(
-                    video_path, segments, output_path, style, video_start, add_music=False
+                    video_path, segments, output_path, style, video_start, add_music=False, gpu_holder=gpu_holder
                 )
             raise RuntimeError(f"FFmpeg ошибка при рендеринге субтитров: {stderr.decode()}")
 

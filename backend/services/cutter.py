@@ -3,15 +3,19 @@ import logging
 from pathlib import Path
 
 import numpy as np
+from utils.helpers import communicate_with_timeout as _communicate
 from utils.helpers import ffmpeg_video_codec_args
+
+from services.gpu_gate import encode_gate
 
 logger = logging.getLogger(__name__)
 
 
 class VideoCutter:
-    def __init__(self, temp_dir: Path, output_dir: Path):
+    def __init__(self, temp_dir: Path, output_dir: Path, gpu_holder: str = ""):
         self.temp_dir = temp_dir
         self.output_dir = output_dir
+        self._gpu_holder = gpu_holder
 
     async def cut_clip(
         self,
@@ -41,12 +45,13 @@ class VideoCutter:
             str(output_path),
         ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg ошибка: {stderr.decode()}")
@@ -83,12 +88,13 @@ class VideoCutter:
             str(output_path),
         ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg ошибка при конвертации: {stderr.decode()}")
@@ -128,12 +134,13 @@ class VideoCutter:
             str(output_path),
         ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             logger.warning(f"Fit failed, fallback: {stderr.decode()[:200]}")
@@ -162,12 +169,13 @@ class VideoCutter:
             str(output_path),
         ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg ошибка при AI рефрейминге: {stderr.decode()}")
@@ -259,12 +267,13 @@ class VideoCutter:
             str(output_path),
         ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             logger.warning(f"Split-screen failed, fallback: {stderr.decode()[:300]}")
@@ -290,7 +299,7 @@ class VideoCutter:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await proc.communicate()
+        stdout, _ = await _communicate(proc, "ffprobe")
         parts = stdout.decode().strip().split(",")
         return int(parts[0]), int(parts[1])
 
@@ -310,7 +319,7 @@ class VideoCutter:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await proc.communicate()
+        stdout, _ = await _communicate(proc, "ffprobe")
         return float(stdout.decode().strip())
 
     async def convert_to_vertical_with_footage(
@@ -367,12 +376,13 @@ class VideoCutter:
         ]
 
         logger.info(f"Footage composite: layout={layout} dur={clip_dur:.1f}s footage={footage.name}")
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
+        async with encode_gate(self._gpu_holder):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await _communicate(proc, "ffmpeg")
 
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg ошибка при сборке с футажем (layout={layout}): {stderr.decode()[-400:]}")
