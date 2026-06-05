@@ -1,4 +1,5 @@
 """Tests for upload_footage_to_minio.py (US-003 Lane 2)."""
+
 from __future__ import annotations
 
 import json

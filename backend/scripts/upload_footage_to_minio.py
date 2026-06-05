@@ -35,9 +35,7 @@ def upload_footage(source_dir: Path) -> tuple[int, int, int]:
 
     manifest = source_dir / MANIFEST_FILENAME
     if not manifest.exists():
-        raise FileNotFoundError(
-            f"Manifest not found: {manifest}. Run `python -m scripts.prepare_footage` first."
-        )
+        raise FileNotFoundError(f"Manifest not found: {manifest}. Run `python -m scripts.prepare_footage` first.")
 
     # Pre-flight + skip-set in one call: list_keys triggers _get_s3() → _ensure_bucket()
     # → RuntimeError on 403/404 unless MINIO_SKIP_BUCKET_CHECK=true. Reusing the result as
