@@ -322,6 +322,9 @@ async function startBatchProcessing(urls) {
   document.getElementById("results-section").style.display = "none";
   document.getElementById("error-section").style.display = "none";
 
+  const batchMaxN = parseInt(document.getElementById("max-shorts").value, 10);
+  const batchMaxShorts = Number.isFinite(batchMaxN) ? Math.min(Math.max(batchMaxN, 0), 15) : 5;
+
   try {
     const response = await fetch(`${API_BASE}/batch`, {
       method: "POST",
@@ -329,7 +332,7 @@ async function startBatchProcessing(urls) {
       body: JSON.stringify({
         urls,
         language: document.getElementById("language").value,
-        max_shorts: parseInt(document.getElementById("max-shorts").value),
+        max_shorts: batchMaxShorts,
         caption_style: document.getElementById("caption-style").value,
         reframe_mode: document.getElementById("reframe-mode").value,
         add_music: document.getElementById("add-music").value,
@@ -349,6 +352,7 @@ async function startBatchProcessing(urls) {
     }
     const batch = await response.json();
     currentBatchId = batch.batch_id;
+    document.getElementById("batch-stop-btn").disabled = false;
     renderBatchJobs(batch.jobs);
     startBatchPolling(currentBatchId);
   } catch (err) {
@@ -481,7 +485,8 @@ async function startProcessing() {
   btn.disabled = true;
   startTime = Date.now();
   postsRendered = false;
-  currentMaxShorts = parseInt(document.getElementById("max-shorts").value);
+  const jobMaxN = parseInt(document.getElementById("max-shorts").value, 10);
+  currentMaxShorts = Number.isFinite(jobMaxN) ? Math.min(Math.max(jobMaxN, 0), 15) : 5;
 
   document.getElementById("input-section").style.display = "none";
   document.getElementById("progress-section").style.display = "block";
@@ -507,7 +512,7 @@ async function startProcessing() {
       body: JSON.stringify({
         url,
         language: document.getElementById("language").value,
-        max_shorts: parseInt(document.getElementById("max-shorts").value),
+        max_shorts: currentMaxShorts,
         caption_style: document.getElementById("caption-style").value,
         reframe_mode: document.getElementById("reframe-mode").value,
         add_music: document.getElementById("add-music").value,
@@ -528,6 +533,7 @@ async function startProcessing() {
     }
     const job = await response.json();
     currentJobId = job.job_id;
+    document.getElementById("stop-btn").disabled = false;
     startPolling(currentJobId);
   } catch (err) {
     showError(err.message);
@@ -1149,6 +1155,58 @@ function resetUI() {
   document.getElementById("video-badge").style.display = "none";
   document.getElementById("posts-badge").style.display = "none";
   document.getElementById("submit-btn").disabled = false;
+  const localSubmit = document.getElementById("local-submit-btn");
+  if (localSubmit) localSubmit.disabled = false;
+  document.getElementById("stop-btn").disabled = true;
+  document.getElementById("batch-stop-btn").disabled = true;
+}
+
+function handleStop() {
+  // Null-id leak window: if neither id is known yet, do nothing and keep polling.
+  if (currentJobId === null && currentBatchId === null) return;
+  if (!confirm("Остановить обработку? Текущий прогресс будет потерян.")) return;
+
+  const stopBtn = document.getElementById("stop-btn");
+  const batchStopBtn = document.getElementById("batch-stop-btn");
+  stopBtn.disabled = true;
+  batchStopBtn.disabled = true;
+
+  if (pollingInterval) clearInterval(pollingInterval);
+  pollingInterval = null;
+  if (batchPollingInterval) clearInterval(batchPollingInterval);
+  batchPollingInterval = null;
+
+  const isBatch = currentBatchId !== null;
+  const url = isBatch
+    ? `${API_BASE}/batch/${currentBatchId}/stop`
+    : `${API_BASE}/jobs/${currentJobId}/stop`;
+  const activeBtn = isBatch ? batchStopBtn : stopBtn;
+
+  fetch(url, { method: "POST", headers: authHeaders() })
+    .then((res) => {
+      if (!res.ok) throw new Error("stop failed");
+      showStopped();
+    })
+    .catch((err) => {
+      // Don't desync: keep ids, re-enable the button the user pressed.
+      console.error("Stop failed:", err);
+      activeBtn.disabled = false;
+    });
+}
+
+function showStopped() {
+  document.getElementById("progress-section").style.display = "none";
+  document.getElementById("batch-progress-section").style.display = "none";
+  document.getElementById("error-section").style.display = "block";
+  document.getElementById("error-message").textContent = "Обработка остановлена.";
+  currentJobId = null;
+  currentBatchId = null;
+  startTime = null;
+  document.getElementById("submit-btn").disabled = false;
+  const localSubmit = document.getElementById("local-submit-btn");
+  if (localSubmit) localSubmit.disabled = false;
+  document.getElementById("stop-btn").disabled = true;
+  document.getElementById("batch-stop-btn").disabled = true;
 }
 
 // === Download ZIP ===
@@ -1205,9 +1263,11 @@ function updateModeUI() {
 }
 
 function collectSettings() {
+  const n = parseInt(document.getElementById("max-shorts").value, 10);
+  const max_shorts = Number.isFinite(n) ? Math.min(Math.max(n, 0), 15) : 5;
   return {
     language: document.getElementById("language").value,
-    max_shorts: parseInt(document.getElementById("max-shorts").value),
+    max_shorts,
     caption_style: document.getElementById("caption-style").value,
     reframe_mode: document.getElementById("reframe-mode").value,
     add_music: document.getElementById("add-music").value,
@@ -1500,6 +1560,7 @@ async function submitLocalBatch() {
     }
     const batch = await res.json();
     currentBatchId = batch.batch_id;
+    document.getElementById("batch-stop-btn").disabled = false;
     renderBatchJobs(batch.jobs);
     startBatchPolling(currentBatchId);
   } catch (e) {

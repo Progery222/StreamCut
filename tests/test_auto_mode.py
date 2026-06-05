@@ -1,12 +1,14 @@
 import pytest
+from config import settings
 from models.schemas import CreateBatchRequest, CreateJobRequest, TranscriptSegment, VideoMoment
 from pydantic import ValidationError
 from services.analyzer import MomentAnalyzer
 
 
-def test_schema_accepts_zero():
+def test_schema_clamps_zero_to_limit():
+    # 0 ("Максимум") is clamped to the limit unless request_allow_unlimited_shorts is set.
     req = CreateJobRequest(url="https://youtube.com/watch?v=test", max_shorts=0)
-    assert req.max_shorts == 0
+    assert req.max_shorts == settings.request_max_shorts_limit
 
 
 def test_schema_rejects_negative():

@@ -1554,3 +1554,34 @@ body {
   .short-card { animation: none; }
   * { transition-duration: 0.01ms !important; }
 }
+
+/* === Stop button === */
+.progress-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.btn-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 22px;
+  font-size: 0.95em;
+  font-weight: 600;
+  color: #fff;
+  background: var(--danger);
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+
+.btn-stop:hover { filter: brightness(1.08); }
+.btn-stop:active { transform: translateY(1px); }
+.btn-stop:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  filter: none;
+  transform: none;
+}

@@ -21,12 +21,23 @@ class JobStatus(str, Enum):
     ERROR = "error"
 
 
+def _clamp_max_shorts(v: int | None) -> int | None:
+    """Server-side volume clamp for max_shorts (request models).
+
+    None -> default; 0 -> unlimited only if explicitly allowed, else the limit;
+    else min(v, limit). Keeps a single >limit value from 422ing before the clamp runs.
+    """
+    if v is None:
+        return settings.request_default_max_shorts
+    if v == 0:
+        return 0 if settings.request_allow_unlimited_shorts else settings.request_max_shorts_limit
+    return min(v, settings.request_max_shorts_limit)
+
+
 class CreateJobRequest(BaseModel):
     url: str = Field(min_length=1, max_length=settings.request_max_url_length)
     language: str | None = "auto"
-    max_shorts: int | None = Field(
-        default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit
-    )
+    max_shorts: int | None = Field(default=settings.request_default_max_shorts, ge=0)
     min_duration: int | None = Field(
         default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds
     )
@@ -53,6 +64,11 @@ class CreateJobRequest(BaseModel):
             raise ValueError("url must not be empty")
         return v
 
+    @field_validator("max_shorts")
+    @classmethod
+    def clamp_max_shorts(cls, v: int | None) -> int | None:
+        return _clamp_max_shorts(v)
+
     @model_validator(mode="after")
     def validate_duration_window(self) -> "CreateJobRequest":
         if self.min_duration is not None and self.max_duration is not None and self.min_duration > self.max_duration:
@@ -63,9 +79,7 @@ class CreateJobRequest(BaseModel):
 class CreateBatchRequest(BaseModel):
     urls: list[str] = Field(min_length=1, max_length=settings.request_max_batch_urls)
     language: str | None = "auto"
-    max_shorts: int | None = Field(
-        default=settings.request_default_max_shorts, ge=0, le=settings.request_max_shorts_limit
-    )
+    max_shorts: int | None = Field(default=settings.request_default_max_shorts, ge=0)
     min_duration: int | None = Field(
         default=settings.min_short_duration, ge=1, le=settings.request_max_duration_seconds
     )
@@ -93,6 +107,11 @@ class CreateBatchRequest(BaseModel):
             raise ValueError(f"each URL must be at most {settings.request_max_url_length} characters")
         return urls
 
+    @field_validator("max_shorts")
+    @classmethod
+    def clamp_max_shorts(cls, v: int | None) -> int | None:
+        return _clamp_max_shorts(v)
+
     @model_validator(mode="after")
     def validate_duration_window(self) -> "CreateBatchRequest":
         if self.min_duration is not None and self.max_duration is not None and self.min_duration > self.max_duration:
@@ -103,6 +122,12 @@ class CreateBatchRequest(BaseModel):
 class BatchResponse(BaseModel):
     batch_id: str
     jobs: list["JobResponse"]
+    total: int
+
+
+class StopResponse(BaseModel):
+    stopped: list[str]
+    already_terminal: list[str]
     total: int
 
 
@@ -132,10 +157,8 @@ class CreateLocalBatchRequest(BaseModel):
 
     @field_validator("max_shorts")
     @classmethod
-    def validate_max_shorts(cls, v: int | None) -> int | None:
-        if v is not None and v < 0:
-            raise ValueError("max_shorts must be >= 0")
-        return v
+    def clamp_max_shorts(cls, v: int | None) -> int | None:
+        return _clamp_max_shorts(v)
 
     @field_validator("filenames")
     @classmethod

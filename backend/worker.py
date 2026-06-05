@@ -3,7 +3,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +21,7 @@ from services.footage_library import FootageLibrary
 from services.gpu_gate import gpu_slot, release_gpu_slots
 from services.post_generator import PostGenerator
 from services.reframer import SmartReframer
+from services.storage import StorageFullError
 from services.subtitle_extractor import SubtitleExtractor
 from services.transcriber import AudioTranscriber
 from utils.helpers import cleanup_old_files
@@ -52,10 +53,20 @@ celery_app.conf.update(
             "task": "cleanup_files",
             "schedule": crontab(minute=0, hour=f"*/{settings.cleanup_interval_hours}"),
         },
+        "minio-retention": {
+            "task": "minio_retention",
+            "schedule": crontab(minute=30, hour="*/6"),
+        },
     },
 )
 
 _redis = redis_lib.from_url(settings.redis_url)
+
+STORAGE_FULL_MSG = (
+    "Хранилище переполнено — закончилось место на сервере. "
+    "Это проблема сервера, а не ваших настроек. "
+    "Обратитесь к администратору или повторите попытку позже."
+)
 
 
 def _release_batch_slot(job_id: str) -> None:
@@ -94,6 +105,124 @@ def cleanup_files():
             cleanup_old_files(d, max_age)
 
     logger.info(f"Cleanup completed: max_age={max_age}h")
+
+
+@celery_app.task(name="minio_retention")
+def minio_retention():
+    """Age- and size-based retention sweep over MinIO objects we own.
+
+    Ships DARK behind two flags: does nothing unless ``minio_retention_enabled`` and
+    only logs (never deletes) while ``retention_dry_run`` is True. Never touches
+    ``footage_library/`` and never deletes processed/ folders for jobs still live in
+    Redis (the per-folder newest-object age must also exceed the processed threshold,
+    which is > celery_task_time_limit_seconds, so a mid-render upload is never eligible).
+    """
+    from services.storage import storage
+
+    if not settings.minio_retention_enabled or not storage.enabled:
+        return
+
+    owned = tuple(p.strip() for p in settings.retention_owned_prefixes.split(",") if p.strip())
+
+    def _is_owned(key: str) -> bool:
+        return key.startswith(owned) and not key.startswith("footage_library/")
+
+    deleted = 0
+    would_delete = 0
+
+    def _safe_delete(key: str) -> None:
+        nonlocal deleted, would_delete
+        if not _is_owned(key):
+            logger.error(f"[retention] refusing to delete non-owned key: {key}")
+            return
+        if settings.retention_dry_run:
+            logger.info(f"[retention] would delete: {key}")
+            would_delete += 1
+            return
+        if storage.delete(key):
+            deleted += 1
+        else:
+            logger.warning(f"[retention] delete failed: {key}")
+
+    # Build the set of live processed-folder names: job_id AND output_folder_name from
+    # each job:*:state. JSON errors are treated as live (fail-safe — never delete on doubt).
+    live_folders: set[str] = set()
+    for raw_key in _redis.scan_iter("job:*:state"):
+        key_str = raw_key.decode() if isinstance(raw_key, bytes) else raw_key
+        parts = key_str.split(":")
+        if len(parts) >= 3:
+            live_folders.add(parts[1])
+        raw = _redis.get(raw_key)
+        if not raw:
+            continue
+        try:
+            state = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+            folder = state.get("output_folder_name")
+            if folder:
+                live_folders.add(folder)
+        except (json.JSONDecodeError, AttributeError):
+            # Can't parse — assume live and skip any folder we'd guess from this key.
+            continue
+
+    now = datetime.now(UTC)
+    processed_max_age = timedelta(hours=settings.processed_retention_max_age_hours)
+
+    # Group processed/ objects by their immediate folder under processed/.
+    processed_objs = storage.list_objects("processed/")
+    folders: dict[str, list[dict]] = {}
+    for obj in processed_objs:
+        rel = obj["key"][len("processed/") :]
+        folder = rel.split("/", 1)[0] if "/" in rel else rel
+        if not folder:
+            continue
+        folders.setdefault(folder, []).append(obj)
+
+    def _newest(objs: list[dict]) -> datetime | None:
+        stamps = [o["last_modified"] for o in objs if o.get("last_modified")]
+        return max(stamps) if stamps else None
+
+    # Orphan processed/<folder>/ deletion: folder not live AND newest object too old.
+    orphan_folders: dict[str, list[dict]] = {}
+    for folder, objs in folders.items():
+        if folder in live_folders:
+            continue
+        newest = _newest(objs)
+        if newest is None:
+            continue
+        if now - newest > processed_max_age:
+            orphan_folders[folder] = objs
+            for obj in objs:
+                _safe_delete(obj["key"])
+
+    # Age-based deletion for downloads/ and cache/.
+    for prefix, max_age_hours in (
+        ("downloads/", settings.downloads_cache_max_age_hours),
+        ("cache/", settings.cache_retention_max_age_hours),
+    ):
+        max_age = timedelta(hours=max_age_hours)
+        for obj in storage.list_objects(prefix):
+            lm = obj.get("last_modified")
+            if lm and now - lm > max_age:
+                _safe_delete(obj["key"])
+
+    # Size-cap backstop on processed/ (orphans only, oldest-first) if over the GB cap.
+    total_bytes = sum(o.get("size", 0) for o in processed_objs)
+    cap_bytes = settings.processed_retention_max_total_gb * 1024**3
+    if total_bytes > cap_bytes:
+        # Oldest-first across orphan folders, skipping anything already age-deleted above.
+        remaining: list[dict] = []
+        for folder, objs in folders.items():
+            if folder in live_folders or folder in orphan_folders:
+                continue
+            remaining.extend(objs)
+        remaining.sort(key=lambda o: o.get("last_modified") or now)
+        for obj in remaining:
+            if total_bytes <= cap_bytes:
+                break
+            _safe_delete(obj["key"])
+            total_bytes -= obj.get("size", 0)
+
+    logger.info(f"[retention] done deleted={deleted} would_delete={would_delete}")
 
 
 STEPS = [
@@ -272,6 +401,12 @@ LOCAL_BATCH_SLOT_TTL = 7200  # seconds; auto-expires a slot if a worker crashes 
 
 
 async def _process_video_async(job_id: str, url: str, options: dict, task=None):
+    # Stop sentinel: a dedicated key (not :state, which the pipeline's error handler overwrites)
+    # so acks_late redelivery AND task.retry requeue of a stopped job are both short-circuited.
+    if _redis.exists(f"job:{job_id}:stopped"):
+        logger.info(f"[{job_id}] Остановлен — пропуск")
+        return {"status": "error", "error": "stopped"}
+
     # Idempotency: task_acks_late=True can redeliver a task after a worker crash/restart.
     # If this job already finished, don't re-run the whole (GPU-heavy) pipeline.
     existing = _redis.get(f"job:{job_id}:state")
@@ -535,6 +670,17 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
 
         return {"status": "done", "shorts": shorts}
 
+    except StorageFullError:
+        logger.error(f"[{job_id}] Хранилище переполнено")
+        update_job_state(
+            job_id,
+            "error",
+            0,
+            f"Ошибка: {STORAGE_FULL_MSG}",
+            error=STORAGE_FULL_MSG,
+            steps=_build_steps("error", STORAGE_FULL_MSG, done_steps, steps),
+        )
+        raise
     except Exception as e:
         logger.error(f"[{job_id}] Ошибка: {e}", exc_info=True)
         update_job_state(
@@ -726,6 +872,17 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
 
         return {"status": "done", "posts": [p.model_dump() for p in posts]}
 
+    except StorageFullError:
+        logger.error(f"[{job_id}] Хранилище переполнено")
+        update_job_state(
+            job_id,
+            "error",
+            0,
+            f"Ошибка: {STORAGE_FULL_MSG}",
+            error=STORAGE_FULL_MSG,
+            steps=_build_steps("error", STORAGE_FULL_MSG, done_steps, steps),
+        )
+        raise
     except Exception as e:
         logger.error(f"[{job_id}] Ошибка: {e}", exc_info=True)
         update_job_state(
@@ -980,6 +1137,17 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
 
         return {"status": "done", "shorts": shorts, "posts": [p.model_dump() for p in posts]}
 
+    except StorageFullError:
+        logger.error(f"[{job_id}] Хранилище переполнено")
+        update_job_state(
+            job_id,
+            "error",
+            0,
+            f"Ошибка: {STORAGE_FULL_MSG}",
+            error=STORAGE_FULL_MSG,
+            steps=_build_steps("error", STORAGE_FULL_MSG, done_steps, steps),
+        )
+        raise
     except Exception as e:
         logger.error(f"[{job_id}] Ошибка: {e}", exc_info=True)
         update_job_state(

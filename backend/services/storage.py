@@ -13,6 +13,35 @@ class StorageBackendError(Exception):
     """
 
 
+class StorageFullError(Exception):
+    """Raised when an upload fails because the storage backend is out of space/quota.
+
+    Distinct from StorageBackendError so the pipeline can surface a user-facing
+    "server is full" message instead of a generic error.
+    """
+
+
+# S3/MinIO error codes that mean "no room left".
+_STORAGE_FULL_CODES = {"XMinioStorageFull", "InsufficientStorage", "QuotaExceeded"}
+# Message fragments (lowercased) that mean the same. boto3's upload_file wraps the
+# real error in S3UploadFailedError with NO `.response`, so the code is only in the text.
+_STORAGE_FULL_MARKERS = (
+    "minimum free drive threshold",
+    "storage backend has reached",
+    "no space left on device",
+)
+
+
+def _is_storage_full(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        code = (resp.get("Error") or {}).get("Code", "")
+        if code in _STORAGE_FULL_CODES:
+            return True
+    text = str(exc).lower()
+    return any(marker in text for marker in _STORAGE_FULL_MARKERS)
+
+
 class StorageService:
     """S3-compatible storage abstraction (MinIO / Cloudflare R2 / local fallback).
 
@@ -110,12 +139,18 @@ class StorageService:
             return f"/storage/{key}"
 
         s3 = self._get_s3()
-        s3.upload_file(
-            str(local_path),
-            self._bucket,
-            key,
-            ExtraArgs={"ContentType": content_type},
-        )
+        try:
+            s3.upload_file(
+                str(local_path),
+                self._bucket,
+                key,
+                ExtraArgs={"ContentType": content_type},
+            )
+        except Exception as e:
+            if _is_storage_full(e):
+                logger.error(f"Upload failed — storage full ({key}): {e}")
+                raise StorageFullError(str(e)) from e
+            raise
         url = f"{self._public_url}/{self._bucket}/{key}"
         logger.info(f"Uploaded: {key}")
         return url
@@ -125,12 +160,18 @@ class StorageService:
             return ""
 
         s3 = self._get_s3()
-        s3.put_object(
-            Bucket=self._bucket,
-            Key=key,
-            Body=data,
-            ContentType=content_type,
-        )
+        try:
+            s3.put_object(
+                Bucket=self._bucket,
+                Key=key,
+                Body=data,
+                ContentType=content_type,
+            )
+        except Exception as e:
+            if _is_storage_full(e):
+                logger.error(f"upload_bytes failed — storage full ({key}): {e}")
+                raise StorageFullError(str(e)) from e
+            raise
         return f"{self._public_url}/{self._bucket}/{key}"
 
     # ── Download ─────────────────────────────────────────────────────────
@@ -232,6 +273,29 @@ class StorageService:
             return keys
         except Exception as e:
             logger.warning(f"List failed ({prefix}): {e}")
+            return []
+
+    def list_objects(self, prefix: str) -> list[dict]:
+        """Like list_keys but returns {key, size, last_modified} per object (for retention)."""
+        if not self.enabled:
+            return []
+
+        try:
+            s3 = self._get_s3()
+            objects = []
+            paginator = s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    objects.append(
+                        {
+                            "key": obj["Key"],
+                            "size": obj.get("Size", 0),
+                            "last_modified": obj.get("LastModified"),
+                        }
+                    )
+            return objects
+        except Exception as e:
+            logger.warning(f"List objects failed ({prefix}): {e}")
             return []
 
     # ── URL helpers ──────────────────────────────────────────────────────

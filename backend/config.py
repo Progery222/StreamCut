@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     max_short_duration: int = 60
     render_clip_concurrency: int = 3  # concurrent clips rendered per job (ffmpeg fan-out)
     request_default_max_shorts: int = 5
-    request_max_shorts_limit: int = 50
+    request_max_shorts_limit: int = 15
+    request_allow_unlimited_shorts: bool = False
     request_max_batch_urls: int = 50
     request_max_url_length: int = 4096
     request_max_duration_seconds: int = 3600
@@ -104,6 +105,16 @@ class Settings(BaseSettings):
     gpu_encoder_cq: int = 23  # NVENC quality, lower=better (0-51)
     local_videos_path_str: str = "/local_videos"
     local_output_path_str: str = "/local_output"
+    # MinIO retention sweep (ship DARK: disabled + dry-run by default).
+    minio_retention_enabled: bool = False
+    retention_dry_run: bool = True
+    # 7-day retention window (user-chosen). MUST exceed celery_task_time_limit_seconds so a
+    # mid-render upload is never age-eligible.
+    processed_retention_max_age_hours: int = 168
+    processed_retention_max_total_gb: int = 40
+    downloads_cache_max_age_hours: int = 168
+    cache_retention_max_age_hours: int = 720
+    retention_owned_prefixes: str = "processed/,downloads/,cache/"
 
     class Config:
         env_file = ".env"

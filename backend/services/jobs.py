@@ -15,6 +15,7 @@ from models.schemas import (
     CreateLocalBatchRequest,
     JobResponse,
     JobStatus,
+    StopResponse,
 )
 from redis import Redis
 from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root, safe_filename
@@ -24,6 +25,8 @@ BATCH_TTL_SECONDS = settings.batch_ttl_seconds
 
 # Redis index sets — avoid O(all-jobs) scan_iter on every /jobs and /jobs/active-count call.
 ACTIVE_JOBS_KEY = "jobs:active"  # non-terminal job ids; SREM'd by worker.update_job_state on done/error
+
+TERMINAL_STATUSES = ("done", "error")
 
 
 def _user_jobs_key(username: str) -> str:
@@ -118,6 +121,92 @@ class JobService:
         owner = _decode(self.redis.get(f"batch:{batch_id}:owner"))
         if owner and owner != username:
             raise HTTPException(status_code=403, detail="Нет доступа")
+
+    # ── Stop ─────────────────────────────────────────────────────────────
+
+    def _job_status(self, job_id: str) -> str | None:
+        raw = self.redis.get(f"job:{job_id}:state")
+        if not raw:
+            return None
+        try:
+            return json.loads(raw).get("status")
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    def _stop_one(self, job_id: str, username: str) -> bool:
+        """Stop a single job. Returns True iff it was non-terminal (and thus actually stopped).
+
+        Terminal jobs are left untouched (no revoke, no state mutation). Artifacts in
+        MinIO/local stay intact; only owner mapping is preserved for later access.
+        """
+        from worker import _release_batch_slot
+
+        from services.gpu_gate import release_gpu_slots
+
+        status = self._job_status(job_id)
+        if status in TERMINAL_STATUSES:
+            return False
+
+        # (a) Sticky sentinel FIRST — before revoke — so an acks_late redelivery or a
+        # task.retry requeue of this job short-circuits in the worker's stop guard.
+        self.redis.setex(f"job:{job_id}:stopped", JOB_STATE_TTL_SECONDS, "1")
+
+        # (b) Revoke the running/queued Celery task (job_id == task_id).
+        try:
+            self.celery_app.control.revoke(job_id, terminate=True, signal="SIGTERM")
+        except Exception:
+            pass
+
+        # (c) Free any held slots (idempotent).
+        _release_batch_slot(job_id)
+        release_gpu_slots(job_id)
+
+        # (d) Drop from the global active set.
+        self.redis.srem(ACTIVE_JOBS_KEY, job_id)
+
+        # (e) Overwrite state to a terminal "stopped" error and drop from the user index.
+        payload = {
+            "status": "error",
+            "progress": 0,
+            "message": "Остановлено пользователем",
+            "error": "stopped",
+        }
+        self.redis.setex(f"job:{job_id}:state", JOB_STATE_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
+        self.redis.srem(_user_jobs_key(username), job_id)
+        return True
+
+    def stop_job(self, job_id: str, username: str) -> StopResponse:
+        self.ensure_job_owner(job_id, username)
+        stopped = self._stop_one(job_id, username)
+        if stopped:
+            return StopResponse(stopped=[job_id], already_terminal=[], total=1)
+        return StopResponse(stopped=[], already_terminal=[job_id], total=1)
+
+    def stop_batch(self, batch_id: str, username: str) -> StopResponse:
+        from worker import celery_app  # noqa: F401  (ensure worker import side-effects loaded lazily)
+
+        self.ensure_batch_owner(batch_id, username)
+        job_ids = self._decode_many(self.redis.smembers(f"batch:{batch_id}"))
+        if not job_ids:
+            # Empty/expired batch is idempotent — no 404.
+            return StopResponse(stopped=[], already_terminal=[], total=0)
+
+        non_terminal = [jid for jid in job_ids if self._job_status(jid) not in TERMINAL_STATUSES]
+        # Bulk-revoke non-terminal jobs up front (cheaper than per-job control round-trips).
+        if non_terminal:
+            try:
+                self.celery_app.control.revoke(non_terminal, terminate=True, signal="SIGTERM")
+            except Exception:
+                pass
+
+        stopped: list[str] = []
+        already_terminal: list[str] = []
+        for jid in job_ids:
+            if self._stop_one(jid, username):
+                stopped.append(jid)
+            else:
+                already_terminal.append(jid)
+        return StopResponse(stopped=stopped, already_terminal=already_terminal, total=len(job_ids))
 
     def create_job(self, request: CreateJobRequest, username: str) -> JobResponse:
         self.check_admission(username, incoming=1)

@@ -6,7 +6,7 @@
   <title>StreamCUT — AI Video Shorts</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 
@@ -156,11 +156,9 @@
                 <option value="5" selected>5</option>
                 <option value="7">7</option>
                 <option value="10">10</option>
-                <option value="20">20</option>
-                <option value="30">30</option>
-                <option value="50">50</option>
-                <option value="0">Максимум</option>
+                <option value="15">15</option>
               </select>
+              <small class="setting-hint">Больше 15 шортсов на видео отключено для экономии места на сервере.</small>
             </div>
             <div class="setting-item video-only">
               <label>Субтитры</label>
@@ -296,6 +294,14 @@
         <div class="progress-bar" id="progress-fill"></div>
       </div>
       <div class="steps-list" id="steps-list"></div>
+      <div class="progress-actions">
+        <button type="button" id="stop-btn" class="btn-stop" onclick="handleStop()" disabled>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="2" width="10" height="10" rx="1"></rect>
+          </svg>
+          Стоп
+        </button>
+      </div>
     </section>
 
     <!-- Progress (batch) -->
@@ -308,6 +314,14 @@
         <div class="progress-bar" id="batch-progress-fill"></div>
       </div>
       <div class="batch-jobs-list" id="batch-jobs-list"></div>
+      <div class="progress-actions">
+        <button type="button" id="batch-stop-btn" class="btn-stop" onclick="handleStop()" disabled>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="2" width="10" height="10" rx="1"></rect>
+          </svg>
+          Стоп
+        </button>
+      </div>
     </section>
 
     <!-- Results -->
@@ -353,6 +367,6 @@
 
   </div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

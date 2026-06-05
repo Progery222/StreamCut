@@ -18,6 +18,7 @@ from models.schemas import (
     CreateLocalBatchRequest,
     JobResponse,
     LocalVideoInfo,
+    StopResponse,
 )
 from routers.auth import router as auth_router
 from routers.posts import router as posts_router
@@ -26,6 +27,7 @@ from services.footage_library import FootageLibrary
 from services.jobs import JobService
 from services.storage import StorageBackendError, storage
 from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root
+from utils.ratelimit import rate_limit
 from worker import celery_app
 
 logging.basicConfig(
@@ -73,6 +75,8 @@ app.mount(
 
 redis_client = redis_lib.from_url(settings.redis_url)
 job_service = JobService(redis_client, celery_app)
+
+_video_rate_limit = rate_limit(settings.rate_limit_video_info_per_minute, "video")
 
 
 @app.get(
@@ -305,6 +309,26 @@ async def get_batch(batch_id: str, username: str = Depends(get_current_user)):
     return job_service.get_batch(batch_id, username)
 
 
+@app.post(
+    "/batch/{batch_id}/stop",
+    response_model=StopResponse,
+    tags=["Пакетная обработка"],
+    summary="Остановить пакет задач",
+    description="Останавливает все незавершённые задачи пакета. Требует авторизацию Bearer token.",
+)
+async def stop_batch(batch_id: str, username: str = Depends(get_current_user)):
+    job_service.ensure_batch_owner(batch_id, username)
+    response = job_service.stop_batch(batch_id, username)
+    logger.info(
+        "batch_stopped batch_id=%s stopped=%s already_terminal=%s username=%s",
+        batch_id,
+        len(response.stopped),
+        len(response.already_terminal),
+        username,
+    )
+    return response
+
+
 @app.get(
     "/jobs",
     response_model=list[JobResponse],
@@ -314,6 +338,25 @@ async def get_batch(batch_id: str, username: str = Depends(get_current_user)):
 )
 async def list_jobs(username: str = Depends(get_current_user)):
     return job_service.list_user_jobs(username)
+
+
+@app.post(
+    "/jobs/{job_id}/stop",
+    response_model=StopResponse,
+    tags=["Задачи"],
+    summary="Остановить задачу",
+    description="Останавливает незавершённую задачу обработки. Требует авторизацию Bearer token.",
+)
+async def stop_job(job_id: str, username: str = Depends(get_current_user)):
+    job_service.ensure_job_owner(job_id, username)
+    response = job_service.stop_job(job_id, username)
+    logger.info(
+        "job_stopped job_id=%s stopped=%s username=%s",
+        job_id,
+        len(response.stopped),
+        username,
+    )
+    return response
 
 
 @app.get(
@@ -468,7 +511,7 @@ def delete_job(job_id: str, username: str = Depends(get_current_user)):
     return {"message": "Задача удалена"}
 
 
-@app.get("/download-video", include_in_schema=False)
+@app.get("/download-video", include_in_schema=False, dependencies=[Depends(_video_rate_limit)])
 async def download_video(url: str):
     """Скачивает видео через yt-dlp и отдаёт файл пользователю."""
     import hashlib
@@ -502,6 +545,7 @@ async def download_video(url: str):
     tags=["Видео"],
     summary="Получить информацию о видео",
     description="Через yt-dlp получает название, длительность, превью и автора исходного видео по ссылке.",
+    dependencies=[Depends(_video_rate_limit)],
 )
 async def get_video_info(url: str):
     from services.downloader import VideoDownloader
