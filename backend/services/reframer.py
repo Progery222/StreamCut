@@ -276,9 +276,15 @@ class SmartReframer:
             else:
                 lerp = f"{x1}+({x2}-{x1})*(t-{t1:.3f})/({t2:.3f}-{t1:.3f})"
 
-            parts.append(f"between(t\\,{t1:.3f}\\,{t2:.3f})*({lerp})")
+            # Half-open interval [t1, t2): gte*lt instead of between(), so at a shared keyframe
+            # boundary exactly one segment is active (between() is inclusive on both ends and
+            # would double-count there, overshooting x once eval=frame makes this per-frame).
+            parts.append(f"gte(t\\,{t1:.3f})*lt(t\\,{t2:.3f})*({lerp})")
 
         last_x = max(0, min(keyframes[-1].x_center - half, src_w - crop_w))
         expr = "+".join(parts) + f"+gte(t\\,{keyframes[-1].time:.3f})*{last_x}"
 
-        return f"crop={crop_w}:{src_h}:'({expr})':0,scale=1080:1920"
+        # crop's x/y are evaluated per-frame by default (no eval option exists), so this expr
+        # already tracks the subject. No surrounding quotes — the whole -vf value is passed as a
+        # single argv to ffmpeg (create_subprocess_exec, no shell), so shell quoting is wrong here.
+        return f"crop={crop_w}:{src_h}:({expr}):0,scale=1080:1920"

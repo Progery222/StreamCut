@@ -1259,25 +1259,33 @@ async def _render_shorts(
         elif reframer:
             await cutter.cut_clip(video_path, moment.start, moment.end, clip_path)
             clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
-            if clip_h < clip_w:
-                loop = asyncio.get_event_loop()
-                is_th = await loop.run_in_executor(None, reframer.is_talking_head, clip_path)
-                if is_th:
-                    logger.info(f"[{job_id}] Clip {i + 1}: talking head")
-                    await cutter.convert_to_vertical_fit(clip_path, vertical_path)
-                else:
-                    async with gpu_slot(job_id):
-                        face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
-                    if face_box:
-                        logger.info(f"[{job_id}] Clip {i + 1}: split-screen")
-                        await cutter.convert_to_vertical_split(clip_path, vertical_path, face_box, clip_w, clip_h)
+            try:
+                if clip_h < clip_w:
+                    loop = asyncio.get_event_loop()
+                    is_th = await loop.run_in_executor(None, reframer.is_talking_head, clip_path)
+                    if is_th:
+                        logger.info(f"[{job_id}] Clip {i + 1}: talking head")
+                        await cutter.convert_to_vertical_fit(clip_path, vertical_path)
                     else:
-                        logger.info(f"[{job_id}] Clip {i + 1}: smart crop")
                         async with gpu_slot(job_id):
-                            keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
-                        crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
-                        await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
-            else:
+                            face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
+                        if face_box:
+                            logger.info(f"[{job_id}] Clip {i + 1}: split-screen")
+                            await cutter.convert_to_vertical_split(clip_path, vertical_path, face_box, clip_w, clip_h)
+                        else:
+                            logger.info(f"[{job_id}] Clip {i + 1}: smart crop")
+                            async with gpu_slot(job_id):
+                                keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
+                            crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
+                            await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
+                else:
+                    await cutter.convert_to_vertical(clip_path, vertical_path)
+            except Exception as reframe_err:
+                # AI reframe can fail on a single odd/edge-case clip (e.g. ffmpeg crop config).
+                # Degrade gracefully to a plain center 9:16 crop so one clip can't fail the job.
+                logger.warning(
+                    f"[{job_id}] Clip {i + 1}: AI reframe failed ({reframe_err}); falling back to center crop"
+                )
                 await cutter.convert_to_vertical(clip_path, vertical_path)
         else:
             # Default center path: cut + 9:16 in a single encode (no intermediate clip file).
