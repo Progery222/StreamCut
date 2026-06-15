@@ -124,12 +124,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         lines = [self._ass_header("Default", fontsize, borderw, margin_v=margin_v)]
 
-        for seg in segments:
+        for idx, seg in enumerate(segments):
             seg_start = seg.start - video_start
             seg_end = seg.end - video_start
 
-            # Сегмент полностью до начала клипа — пропускаем
-            if seg_end <= 0:
+            # Обрезаем конец по началу следующего сегмента, чтобы перекрывающиеся исходные
+            # сегменты (у YouTube авто-субтитров бывают накладки) не рисовались стопкой.
+            if idx + 1 < len(segments):
+                seg_end = min(seg_end, segments[idx + 1].start - video_start)
+
+            # Сегмент полностью до начала клипа или схлопнут клампом — пропускаем
+            if seg_end <= 0 or seg_end <= seg_start:
                 continue
 
             # Сегмент начинается до клипа, но перекрывает — обрезаем до 0
@@ -185,11 +190,29 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     if we > 0:
                         all_words.append((max(0, ws), we, w.word.upper()))
             else:
-                ws = seg.start - video_start
-                we = seg.end - video_start
-                if we > 0:
-                    for word in seg.text.strip().split():
+                # YouTube auto-subs carry no word timestamps (words=[]). Spread the segment's
+                # duration evenly across its words so karaoke events sequence instead of all
+                # sharing the segment span (which made libass stack every word/group at once).
+                seg_words = seg.text.strip().split()
+                seg_dur = max(0.0, seg.end - seg.start)
+                per = seg_dur / len(seg_words) if seg_words else 0.0
+                for k, word in enumerate(seg_words):
+                    ws = (seg.start + k * per) - video_start
+                    we = (seg.start + (k + 1) * per) - video_start
+                    if we > 0:
                         all_words.append((max(0, ws), we, word.upper()))
+
+        # Guarantee strictly sequential, non-overlapping word events: sort by start and clamp each
+        # word's end to the next word's start. Defends against overlapping/duplicate source segments
+        # (e.g. residual YouTube sliding-window overlap) that would otherwise stack on screen.
+        all_words.sort(key=lambda w: w[0])
+        normalized = []
+        for idx, (ws, we, word) in enumerate(all_words):
+            if idx + 1 < len(all_words):
+                we = min(we, all_words[idx + 1][0])
+            if we > ws:
+                normalized.append((ws, we, word))
+        all_words = normalized
 
         if not all_words:
             with open(output_path, "w", encoding="utf-8") as f:
