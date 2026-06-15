@@ -207,6 +207,7 @@ def minio_retention():
 
     # Size-cap backstop on processed/ (orphans only, oldest-first) if over the GB cap.
     total_bytes = sum(o.get("size", 0) for o in processed_objs)
+    processed_start_gib = total_bytes / 1024**3
     cap_bytes = settings.processed_retention_max_total_gb * 1024**3
     if total_bytes > cap_bytes:
         # Oldest-first across orphan folders, skipping anything already age-deleted above.
@@ -222,7 +223,12 @@ def minio_retention():
             _safe_delete(obj["key"])
             total_bytes -= obj.get("size", 0)
 
-    logger.info(f"[retention] done deleted={deleted} would_delete={would_delete}")
+    logger.info(
+        f"[retention] done: processed_at_start={processed_start_gib:.1f}GiB objects={len(processed_objs)} "
+        f"deleted={deleted} would_delete={would_delete} "
+        f"(age>{settings.processed_retention_max_age_hours}h cap={settings.processed_retention_max_total_gb}GiB "
+        f"dry_run={settings.retention_dry_run})"
+    )
 
 
 STEPS = [
