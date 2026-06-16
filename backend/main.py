@@ -26,9 +26,9 @@ from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
 from services.jobs import JobService
 from services.storage import StorageBackendError, storage
-from utils.helpers import VIDEO_EXTENSIONS, resolve_under_root
+from utils.helpers import VIDEO_EXTENSIONS, content_disposition, resolve_under_root
 from utils.ratelimit import rate_limit
-from worker import celery_app
+from worker import RUMBLE_BLOCKED_MSG, celery_app
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -108,7 +108,6 @@ def get_file(key: str, _: str = Depends(get_current_user)):
 
     filename = key.rsplit("/", 1)[-1]
     media_type = "video/mp4" if filename.lower().endswith(".mp4") else "application/octet-stream"
-    disposition = f'attachment; filename="{filename}"'
 
     if storage.enabled:
         try:
@@ -121,7 +120,8 @@ def get_file(key: str, _: str = Depends(get_current_user)):
             obj["Body"].iter_chunks(chunk_size=65536),
             media_type=media_type,
             headers={
-                "Content-Disposition": disposition,
+                # RFC 5987 — a raw Cyrillic filename here is not latin-1 encodable and 500s.
+                "Content-Disposition": content_disposition(filename),
                 "Content-Length": str(obj["ContentLength"]),
             },
         )
@@ -433,7 +433,7 @@ async def download_posts_txt(job_id: str, footer: str = "", username: str = Depe
     return PlainTextResponse(
         text,
         media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="posts-{job_id}.txt"'},
+        headers={"Content-Disposition": content_disposition(f"posts-{job_id}.txt")},
     )
 
 
@@ -481,7 +481,7 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
     return StreamingResponse(
         buffer,
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename=shorts-{job_id[:8]}.zip"},
+        headers={"Content-Disposition": content_disposition(f"shorts-{job_id[:8]}.zip")},
     )
 
 
@@ -517,7 +517,7 @@ async def download_video(url: str):
     import hashlib
 
     from fastapi.responses import FileResponse
-    from services.downloader import VideoDownloader
+    from services.downloader import RumbleBlockedError, VideoDownloader
 
     downloader = VideoDownloader(settings.temp_path)
     file_id = hashlib.md5(url.encode()).hexdigest()[:12]
@@ -536,6 +536,8 @@ async def download_video(url: str):
             media_type="video/mp4",
             background=None,
         )
+    except RumbleBlockedError:
+        raise HTTPException(status_code=422, detail=RUMBLE_BLOCKED_MSG) from None
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
 
@@ -548,7 +550,7 @@ async def download_video(url: str):
     dependencies=[Depends(_video_rate_limit)],
 )
 async def get_video_info(url: str):
-    from services.downloader import VideoDownloader
+    from services.downloader import RumbleBlockedError, VideoDownloader
 
     downloader = VideoDownloader(settings.downloads_path)
     try:
@@ -559,5 +561,7 @@ async def get_video_info(url: str):
             "thumbnail": info.get("thumbnail"),
             "uploader": info.get("uploader"),
         }
+    except RumbleBlockedError:
+        raise HTTPException(status_code=422, detail=RUMBLE_BLOCKED_MSG) from None
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from None

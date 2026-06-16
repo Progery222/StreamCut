@@ -85,7 +85,9 @@ def test_streams_minio_when_enabled(client, enable_storage, monkeypatch):
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("video/mp4")
     assert resp.headers["content-length"] == str(len(payload))
-    assert resp.headers["content-disposition"] == 'attachment; filename="short_1.mp4"'
+    # ASCII names keep the same filename="..."; content_disposition now also appends the
+    # RFC 5987 filename*= form, so this is a prefix match rather than exact equality.
+    assert resp.headers["content-disposition"].startswith('attachment; filename="short_1.mp4"')
     assert resp.content == payload
     assert chunk_used == [65536]
 
@@ -197,3 +199,56 @@ def test_non_mp4_uses_octet_stream(client, enable_storage, monkeypatch):
     resp = client.get("/files/processed/x/manifest.json")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/octet-stream")
+
+
+def test_cyrillic_filename_returns_200_and_rfc5987(client, enable_storage, monkeypatch):
+    """Regression: a Cyrillic short filename used to 500 (latin-1 UnicodeEncodeError on the
+    Content-Disposition header). It must now stream 200 with an RFC 5987 header."""
+    from urllib.parse import unquote
+
+    payload = b"y" * 1000
+    chunk_used: list = []
+    name = "short_1_сравнение.mp4"
+
+    def fake_stream(key):
+        assert key == f"processed/9b63bc59/{name}"
+        return {"Body": FakeBody(payload, chunk_used), "ContentLength": len(payload)}
+
+    monkeypatch.setattr(storage, "stream", fake_stream)
+
+    resp = client.get(f"/files/processed/9b63bc59/{name}")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("video/mp4")
+    cd = resp.headers["content-disposition"]
+    # The actual failure mode of the bug: the header must be latin-1 encodable.
+    cd.encode("latin-1")
+    # ASCII fallback is the ascii remainder of the name (NOT the "video.mp4" fallback).
+    assert 'filename="short_1_.mp4"' in cd
+    # The RFC 5987 form round-trips back to the original Cyrillic name.
+    enc = cd.split("filename*=UTF-8''", 1)[1]
+    assert unquote(enc) == name
+    assert resp.content == payload
+
+
+def test_all_cyrillic_filename_uses_stem_fallback(client, enable_storage, monkeypatch):
+    """A name whose stem is entirely non-ASCII (e.g. 'сравнение.mp4' -> bare '.mp4') must
+    fall back to a real stem 'short.mp4', never a bare-extension '.mp4'."""
+    from urllib.parse import unquote
+
+    payload = b"z" * 500
+    chunk_used: list = []
+    name = "сравнение.mp4"
+
+    monkeypatch.setattr(
+        storage,
+        "stream",
+        lambda key: {"Body": FakeBody(payload, chunk_used), "ContentLength": len(payload)},
+    )
+
+    resp = client.get(f"/files/processed/9b63bc59/{name}")
+    assert resp.status_code == 200
+    cd = resp.headers["content-disposition"]
+    cd.encode("latin-1")
+    assert 'filename="short.mp4"' in cd
+    enc = cd.split("filename*=UTF-8''", 1)[1]
+    assert unquote(enc) == name

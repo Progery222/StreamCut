@@ -1,13 +1,86 @@
 import asyncio
 import hashlib
 import logging
+import os
 from collections.abc import Callable
 from pathlib import Path
 
 import yt_dlp
+from config import settings
 from yt_dlp.networking.impersonate import ImpersonateTarget
 
 logger = logging.getLogger(__name__)
+
+
+class RumbleBlockedError(Exception):
+    """Rumble blocked the request with a Cloudflare HTTP 403 challenge.
+
+    Distinct from a generic yt-dlp DownloadError so the API/pipeline can surface a clean
+    user-facing message instead of a raw extractor traceback.
+    """
+
+
+def _is_rumble_403(url: str, exc: Exception) -> bool:
+    """True when ``exc`` is a Rumble HTTP 403/Forbidden (Cloudflare challenge)."""
+    if "rumble" not in url.lower():
+        return False
+    text = str(exc).lower()
+    return "403" in text or "forbidden" in text
+
+
+def _flaresolverr_overlay(ydl_opts: dict, url: str) -> dict | None:
+    """Solve the Cloudflare challenge via FlareSolverr and return ``ydl_opts`` overlaid with the
+    cf_clearance cookiefile + matching User-Agent. Returns None when solving is unavailable/failed.
+
+    Spike-validated variant: keep chrome impersonation AND force the FlareSolverr User-Agent
+    (cf_clearance is UA-bound). For Rumble the cf cookiefile replaces any YouTube cookiefile.
+    """
+    from services.cf_solver import solve
+
+    result = solve(url)
+    if result is None:
+        return None
+    cookiefile, user_agent = result
+    overlaid = dict(ydl_opts)
+    overlaid["cookiefile"] = cookiefile
+    headers = dict(overlaid.get("http_headers") or {})
+    headers["User-Agent"] = user_agent
+    overlaid["http_headers"] = headers
+    return overlaid
+
+
+def _run_with_rumble_retry(url: str, ydl_opts: dict, operation: Callable):
+    """Run ``operation(ydl)`` once; on a Rumble Cloudflare 403, retry once via FlareSolverr.
+
+    ``operation`` takes a ``YoutubeDL`` instance and returns its result (so the same flow runs on
+    both the initial opts and the FlareSolverr-overlaid opts). Raises ``RumbleBlockedError`` when
+    Rumble is blocked and the FlareSolverr retry is unavailable or also fails. Non-Rumble errors
+    propagate unchanged.
+    """
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            return operation(ydl)
+    except yt_dlp.utils.DownloadError as e:
+        if not _is_rumble_403(url, e):
+            raise
+        overlaid = _flaresolverr_overlay(ydl_opts, url) if settings.flaresolverr_url else None
+        if overlaid is None:
+            raise RumbleBlockedError(str(e)) from e
+        cf_cookiefile = overlaid.get("cookiefile")
+        try:
+            with yt_dlp.YoutubeDL(overlaid) as ydl:
+                return operation(ydl)
+        except yt_dlp.utils.DownloadError as e2:
+            if _is_rumble_403(url, e2):
+                raise RumbleBlockedError(str(e2)) from e2
+            raise
+        finally:
+            # The cf_clearance jar is single-use and mildly sensitive — don't leave it on disk.
+            if cf_cookiefile:
+                try:
+                    os.unlink(cf_cookiefile)
+                except OSError:
+                    pass
 
 
 class VideoDownloader:
@@ -41,6 +114,9 @@ class VideoDownloader:
         cookie_path = Path("storage/cookies.txt")
         if cookie_path.exists():
             ydl_opts["cookiefile"] = str(cookie_path)
+
+        if settings.http_proxy_url:
+            ydl_opts["proxy"] = settings.http_proxy_url
 
         return ydl_opts
 
@@ -100,10 +176,10 @@ class VideoDownloader:
                         title = _extract_title()
                         return target, title
 
-            # 3) Download fresh
+            # 3) Download fresh (retries once via FlareSolverr on a Rumble Cloudflare 403)
             ydl_opts = self._get_ydl_opts(job_id, progress_callback)
 
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            def _fetch(ydl):
                 info = ydl.extract_info(url, download=False)
 
                 if not info:
@@ -139,6 +215,8 @@ class VideoDownloader:
                         return path, title
 
                 raise FileNotFoundError("Скачанный файл не найден")
+
+            return _run_with_rumble_retry(url, ydl_opts, _fetch)
 
         return await loop.run_in_executor(None, _download)
 
@@ -224,10 +302,13 @@ class VideoDownloader:
             if cookie_path.exists():
                 ydl_opts["cookiefile"] = str(cookie_path)
 
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            def _fetch(ydl):
                 info = ydl.extract_info(url, download=False)
-                title = info.get("title") if info else None
                 ydl.download([url])
+                return info.get("title") if info else None
+
+            # Retries once via FlareSolverr on a Rumble Cloudflare 403 (posts pipeline downloads audio).
+            title = _run_with_rumble_retry(url, ydl_opts, _fetch)
 
             for ext in ["m4a", "mp3", "opus", "ogg", "wav", "webm"]:
                 path = self.output_dir / f"{job_id}.{ext}"
@@ -266,7 +347,8 @@ class VideoDownloader:
             if cookie_path.exists():
                 ydl_opts["cookiefile"] = str(cookie_path)
 
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                return ydl.extract_info(url, download=False)
+            # Retries once via FlareSolverr on a Rumble Cloudflare 403 (backs /video-info
+            # and /download-video); falls back to RumbleBlockedError when unavailable.
+            return _run_with_rumble_retry(url, ydl_opts, lambda ydl: ydl.extract_info(url, download=False))
 
         return await loop.run_in_executor(None, _get_info)

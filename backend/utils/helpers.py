@@ -5,6 +5,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from config import settings
 
@@ -118,6 +119,29 @@ def safe_filename(text: str, max_length: int = 50) -> str:
     safe = re.sub(r"[^\w\s\-]", "", text, flags=re.UNICODE)
     safe = re.sub(r"[-\s]+", "-", safe).strip("-")
     return safe[:max_length] or "video"
+
+
+def content_disposition(filename: str, disposition_type: str = "attachment") -> str:
+    """Build a latin-1-safe ``Content-Disposition`` header value for ``filename``.
+
+    HTTP header values are encoded as latin-1, so a raw non-ASCII (e.g. Cyrillic) filename
+    raises ``UnicodeEncodeError`` when the response is serialized. This emits both an ASCII
+    ``filename="..."`` fallback (with a guaranteed non-empty stem) and the RFC 5987
+    ``filename*=UTF-8''...`` form that carries the original UTF-8 name; all modern browsers
+    and curl honour ``filename*``.
+    """
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii")
+    # Drop control chars and the quote char so the filename="..." token can't break the header.
+    ascii_name = "".join(c for c in ascii_name if c >= " " and c != '"')
+    stem, dot, ext = ascii_name.rpartition(".")
+    if dot:
+        if not stem.strip():
+            # ASCII stripping left a bare extension (e.g. "сравнение.mp4" -> ".mp4").
+            ascii_name = f"short.{ext}"
+    elif not ascii_name.strip():
+        # No extension and nothing ASCII survived (e.g. "видео").
+        ascii_name = "video"
+    return f"{disposition_type}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
 
 
 def url_to_id(url: str) -> str:

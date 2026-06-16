@@ -123,6 +123,13 @@ class Settings(BaseSettings):
     downloads_cache_max_age_hours: int = 168
     cache_retention_max_age_hours: int = 720
     retention_owned_prefixes: str = "processed/,downloads/,cache/"
+    # Rumble/Cloudflare bypass via FlareSolverr (headless Cloudflare-challenge solver).
+    # Empty url = disabled (kill-switch). On a Rumble HTTP 403 the downloader solves the
+    # challenge, takes the cf_clearance cookies + the matching User-Agent, and retries yt-dlp once.
+    flaresolverr_url: str = ""  # e.g. http://flaresolverr:8191/v1
+    flaresolverr_timeout_ms: int = 60000
+    # Optional outbound proxy for yt-dlp (datacenter-IP reputation fallback). Empty = disabled.
+    http_proxy_url: str = ""
 
     class Config:
         env_file = ".env"

@@ -16,7 +16,7 @@ from models.schemas import PostItem, SavedPostCollection, TranscriptSegment
 from services.analyzer import MomentAnalyzer
 from services.caption_renderer import CaptionRenderer
 from services.cutter import VideoCutter
-from services.downloader import VideoDownloader
+from services.downloader import RumbleBlockedError, VideoDownloader
 from services.footage_library import FootageLibrary
 from services.gpu_gate import gpu_slot, release_gpu_slots
 from services.post_generator import PostGenerator
@@ -66,6 +66,11 @@ STORAGE_FULL_MSG = (
     "Хранилище переполнено — закончилось место на сервере. "
     "Это проблема сервера, а не ваших настроек. "
     "Обратитесь к администратору или повторите попытку позже."
+)
+
+RUMBLE_BLOCKED_MSG = (
+    "Не удалось скачать видео с Rumble: сайт защищён Cloudflare и заблокировал запрос. "
+    "Попробуйте позже или другое видео. Это ограничение источника, а не ваших настроек."
 )
 
 
@@ -676,6 +681,17 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
 
         return {"status": "done", "shorts": shorts}
 
+    except RumbleBlockedError:
+        logger.error(f"[{job_id}] Rumble заблокирован Cloudflare (403)")
+        update_job_state(
+            job_id,
+            "error",
+            0,
+            f"Ошибка: {RUMBLE_BLOCKED_MSG}",
+            error=RUMBLE_BLOCKED_MSG,
+            steps=_build_steps("error", RUMBLE_BLOCKED_MSG, done_steps, steps),
+        )
+        raise
     except StorageFullError:
         logger.error(f"[{job_id}] Хранилище переполнено")
         update_job_state(
@@ -878,6 +894,17 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
 
         return {"status": "done", "posts": [p.model_dump() for p in posts]}
 
+    except RumbleBlockedError:
+        logger.error(f"[{job_id}] Rumble заблокирован Cloudflare (403)")
+        update_job_state(
+            job_id,
+            "error",
+            0,
+            f"Ошибка: {RUMBLE_BLOCKED_MSG}",
+            error=RUMBLE_BLOCKED_MSG,
+            steps=_build_steps("error", RUMBLE_BLOCKED_MSG, done_steps, steps),
+        )
+        raise
     except StorageFullError:
         logger.error(f"[{job_id}] Хранилище переполнено")
         update_job_state(
@@ -1143,6 +1170,17 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
 
         return {"status": "done", "shorts": shorts, "posts": [p.model_dump() for p in posts]}
 
+    except RumbleBlockedError:
+        logger.error(f"[{job_id}] Rumble заблокирован Cloudflare (403)")
+        update_job_state(
+            job_id,
+            "error",
+            0,
+            f"Ошибка: {RUMBLE_BLOCKED_MSG}",
+            error=RUMBLE_BLOCKED_MSG,
+            steps=_build_steps("error", RUMBLE_BLOCKED_MSG, done_steps, steps),
+        )
+        raise
     except StorageFullError:
         logger.error(f"[{job_id}] Хранилище переполнено")
         update_job_state(
