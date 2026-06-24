@@ -144,6 +144,19 @@ services:
       backend:
         condition: service_healthy
 
+  # Dedicated FlareSolverr so the backend/worker can solve Rumble/Cloudflare
+  # challenges at http://flaresolverr:8191/v1 (service DNS, same host => the
+  # cf_clearance egress-IP binding matches the downloader). Per repo .env.example.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    pull_policy: missing
+    restart: unless-stopped
+    mem_limit: ${FLARESOLVERR_MEM_LIMIT:-1g}
+    environment:
+      LOG_LEVEL: ${FLARESOLVERR_LOG_LEVEL:-info}
+      TZ: ${TZ:-UTC}
+    # No host port — reached internally at flaresolverr:8191 by backend + worker.
+
   # ============================ atome-studio ==========================
   postgres:
     image: postgres:16-alpine
