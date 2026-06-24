@@ -161,9 +161,12 @@ services:
       NGINX_PROXY_READ_TIMEOUT: ${NGINX_PROXY_READ_TIMEOUT:-300s}
       NGINX_PROXY_CONNECT_TIMEOUT: ${NGINX_PROXY_CONNECT_TIMEOUT:-10s}
     volumes:
-      # frontend + template come from the Coolify checkout (both committed in this repo).
-      - ./frontend:/usr/share/nginx/html:ro
-      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # frontend + template: Coolify resolves RELATIVE compose binds to
+      # /data/coolify/applications/<uuid>/ (NOT the git checkout) and auto-creates
+      # them as empty dirs -> nginx would fall back to its default config. So bind
+      # the committed files ABSOLUTELY from the raw repo (static assets, adopt-in-place).
+      - /home/atom/repos/streamcut/frontend:/usr/share/nginx/html:ro
+      - /home/atom/repos/streamcut/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
       # storage served at /storage/ -> $NGINX_STORAGE_PATH/processed/ : same bind as backend.
       - ${SC_STORAGE_DIR:-/home/atom/coolify-staging/streamcut-storage}:/app/storage
     depends_on:
