@@ -63,6 +63,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       STORAGE_PATH: /app/storage
       STREAMCUT_BACKEND_CONTAINER_PORT: "8000"
+      FLARESOLVERR_TIMEOUT_MS: ${FLARESOLVERR_TIMEOUT_MS:-120000}
     dns:
       - 8.8.8.8
       - 8.8.4.4
@@ -98,6 +99,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       STORAGE_PATH: /app/storage
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+      FLARESOLVERR_TIMEOUT_MS: ${FLARESOLVERR_TIMEOUT_MS:-120000}
     dns:
       - 8.8.8.8
       - 8.8.4.4
