@@ -1,0 +1,254 @@
+# docker-compose.coolify.yml
+# ----------------------------------------------------------------------------
+# COMBINED Coolify Docker-Compose resource: streamcut + atome-studio.
+# Adopt-in-place migration of TWO raw-docker stacks into ONE Coolify resource
+# (project "Studio"). Authored from the LIVE on-host state of both stacks
+# (streamcut @ca490e9 clean; atome-studio working-tree drift on top of 4f8caeb)
+# and verified against `docker inspect` of the running containers.
+#
+# DESIGN INVARIANTS (see Серваки/coolify-migration-plan.md + the micro-plan):
+#  * One implicit `default` network -> native service-name DNS replaces the old
+#    `streamcut_net (external)` link. atome `api` reaches the backend at
+#    http://backend:8000 (plain SERVICE name — Coolify's parser DROPS custom
+#    network aliases, so we do NOT rely on a `streamcut-backend` alias).
+#    All `external:`/`name:` networks & volumes removed (Coolify ignores them).
+#  * Images: reuse the EXISTING local images (pull_policy: never) -> ZERO rebuild,
+#    byte-identical to the validated raw stack. The GPU worker image (~21GB,
+#    yolov8n.pt + faster-whisper baked) must NEVER be rebuilt. atome api/web
+#    source lives in a different repo, so they are image-only here by necessity.
+#    >>> Coolify MUST be pointed at THIS file (docker_compose_location=
+#    /docker-compose.coolify.yml); the default docker-compose.yml has build:
+#    sections and would rebuild the 21GB image. <<<
+#  * Data: adopt-in-place. Bind the existing host paths / volume `_data` dirs
+#    directly (no copy). EVERY stateful + rw bind source is an env var so STAGING
+#    points at empty THROWAWAY dirs and only the CUTOVER flips them to the REAL
+#    data -> there is never a second writer on live data (single-writer invariant).
+#  * Secrets: ONLY ${VAR}; values live solely in Coolify env, never in git.
+#    NOTE: Coolify 4.1.2 force-injects its generated `.env` into EVERY service
+#    (parsers.php). `environment:` outranks `env_file`, so atome api/web
+#    EXPLICITLY redeclare every colliding key (JWT_SECRET, MINIO_*) from
+#    ATOME_*-namespaced vars -> the injected streamcut literals are shadowed.
+#    This must be VERIFIED post-deploy (docker exec api printenv).
+#  * Host ports parameterized: temp values during staging (raw still owns the
+#    prod ports), prod values flipped via Coolify env at cutover.
+#  * GPU worker: NON-STARTING in staging via deploy.replicas=0 AND throwaway
+#    binds (belt + suspenders — its hourly cleanup_files beat does shutil.rmtree
+#    on outputs, so it must NEVER run against real data before cutover). Set
+#    SC_WORKER_REPLICAS=1 only at the sequential swap, with auto-deploy OFF.
+#
+# STAGING env (Coolify):  SC_*_DIR/ATOME_PG_DATA_DIR -> /home/atom/coolify-staging/*
+#   NGINX_HOST_PORT=18092 ATOME_WEB_PORT=18094 SC_BACKEND_HOST_PORT=18005
+#   ATOME_API_PORT=18006 SC_WORKER_REPLICAS=0
+# CUTOVER env (Coolify):  SC_STORAGE_DIR=/home/atom/repos/streamcut/storage
+#   SC_LOCAL_VIDEO_DIR=/home/atom/Видео SC_LOCAL_OUTPUT_DIR=/home/atom/streamcut-output
+#   SC_HF_CACHE_DIR=/var/lib/docker/volumes/streamcut_streamcut_hf_cache/_data
+#   SC_REDIS_DATA_DIR=/var/lib/docker/volumes/streamcut_streamcut_redis_data/_data
+#   ATOME_PG_DATA_DIR=/var/lib/docker/volumes/atome-studio_postgres_data/_data
+#   NGINX_HOST_PORT=8092 ATOME_WEB_PORT=8094 SC_BACKEND_HOST_PORT=18003
+#   ATOME_API_PORT=18004 SC_WORKER_REPLICAS=1
+# ----------------------------------------------------------------------------
+name: studio
+
+services:
+  # ============================ streamcut =============================
+  redis:
+    image: redis:7-alpine
+    pull_policy: missing
+    restart: unless-stopped
+    mem_limit: ${SC_REDIS_MEM_LIMIT:-512m}
+    volumes:
+      - ${SC_REDIS_DATA_DIR:-/home/atom/coolify-staging/streamcut-redis}:/data
+    command: redis-server --appendonly yes --maxmemory ${SC_REDIS_MAXMEMORY:-384mb} --maxmemory-policy noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    image: streamcut-backend:latest
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: ${SC_BACKEND_MEM_LIMIT:-1g}
+    cpus: ${SC_BACKEND_CPUS:-2.0}
+    pids_limit: ${SC_BACKEND_PIDS_LIMIT:-512}
+    ports:
+      # staging temp 18005; cutover -> 18003 (matches raw 127.0.0.1:18003 debug bind)
+      - "${SC_BACKEND_BIND:-127.0.0.1}:${SC_BACKEND_HOST_PORT:-18005}:8000"
+    env_file:
+      # Coolify-generated .env (synced from raw streamcut .env.production+.env merge).
+      # Coolify auto-injects this into every service anyway; explicit for clarity.
+      - path: .env
+        required: false
+    environment:
+      # Force in-compose service targets regardless of synced values:
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_PATH: /app/storage
+      STREAMCUT_BACKEND_CONTAINER_PORT: "8000"
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${SC_STORAGE_DIR:-/home/atom/coolify-staging/streamcut-storage}:/app/storage
+      - ${SC_LOCAL_VIDEO_DIR:-/home/atom/coolify-staging/streamcut-videos}:/local_videos:ro
+      - ${SC_LOCAL_OUTPUT_DIR:-/home/atom/coolify-staging/streamcut-output}:/local_output:rw
+    depends_on:
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    image: streamcut-worker:latest
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: ${SC_WORKER_MEM_LIMIT:-8g}
+    cpus: ${SC_WORKER_CPUS:-4.0}
+    pids_limit: ${SC_WORKER_PIDS_LIMIT:-1024}
+    shm_size: ${SC_WORKER_SHM_SIZE:-1g}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_PATH: /app/storage
+      # `video` capability exposes NVENC (libnvidia-encode); compute,utility is default.
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${SC_STORAGE_DIR:-/home/atom/coolify-staging/streamcut-storage}:/app/storage
+      - ${SC_LOCAL_VIDEO_DIR:-/home/atom/coolify-staging/streamcut-videos}:/local_videos:ro
+      - ${SC_LOCAL_OUTPUT_DIR:-/home/atom/coolify-staging/streamcut-output}:/local_output:rw
+      # HuggingFace cache (faster-whisper weights). Throwaway in staging.
+      - ${SC_HF_CACHE_DIR:-/home/atom/coolify-staging/streamcut-hf}:/root/.cache/huggingface
+    depends_on:
+      redis:
+        condition: service_started
+    deploy:
+      # 0 in staging (worker absent), 1 at cutover. PLUS throwaway binds above so a
+      # stray-started worker can never touch / cleanup-delete real data.
+      replicas: ${SC_WORKER_REPLICAS:-0}
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command: celery -A worker worker --beat --loglevel=${CELERY_LOG_LEVEL:-info} --concurrency=${CELERY_CONCURRENCY:-2}
+
+  nginx:
+    image: nginx:alpine
+    pull_policy: missing
+    restart: unless-stopped
+    ports:
+      # staging temp 18092; cutover -> 8092 (Funnel 443->:8092 + CF streamcut.atom-farm.com->:8092)
+      - "${NGINX_HOST_BIND:-0.0.0.0}:${NGINX_HOST_PORT:-18092}:80"
+    environment:
+      NGINX_BACKEND_HOST: ${NGINX_BACKEND_HOST:-backend}
+      NGINX_BACKEND_PORT: "8000"
+      NGINX_STORAGE_PATH: ${NGINX_STORAGE_PATH:-/app/storage}
+      NGINX_PROXY_READ_TIMEOUT: ${NGINX_PROXY_READ_TIMEOUT:-300s}
+      NGINX_PROXY_CONNECT_TIMEOUT: ${NGINX_PROXY_CONNECT_TIMEOUT:-10s}
+    volumes:
+      # frontend + template come from the Coolify checkout (both committed in this repo).
+      - ./frontend:/usr/share/nginx/html:ro
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # storage served at /storage/ -> $NGINX_STORAGE_PATH/processed/ : same bind as backend.
+      - ${SC_STORAGE_DIR:-/home/atom/coolify-staging/streamcut-storage}:/app/storage
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # ============================ atome-studio ==========================
+  postgres:
+    image: postgres:16-alpine
+    pull_policy: missing
+    restart: unless-stopped
+    # No host port -> closes the old 0.0.0.0:15434 exposure automatically.
+    environment:
+      POSTGRES_USER: atome
+      # MUST equal the password already baked into the live atome-studio_postgres_data
+      # volume (POSTGRES_PASSWORD does not re-apply to an existing PGDATA). Rotation is
+      # a separate post-soak follow-up (ALTER USER + update this var).
+      POSTGRES_PASSWORD: ${ATOME_POSTGRES_PASSWORD:?set ATOME_POSTGRES_PASSWORD in Coolify env}
+      POSTGRES_DB: atome_studio
+    volumes:
+      # staging -> throwaway empty dir (fresh DB inits, smoke-only);
+      # cutover -> /var/lib/docker/volumes/atome-studio_postgres_data/_data
+      - ${ATOME_PG_DATA_DIR:-/home/atom/coolify-staging/atome-pg}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atome -d atome_studio"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    image: atome-studio-api:latest
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      # staging temp 18006; cutover -> 18004 (matches raw 0.0.0.0:18004)
+      - "${ATOME_API_BIND:-0.0.0.0}:${ATOME_API_PORT:-18006}:3001"
+    # NO env_file: api gets ONLY these explicit vars. Every key that collides with a
+    # streamcut literal is redeclared here from ATOME_* so it shadows Coolify's injected .env.
+    environment:
+      - PORT=3001
+      - DATABASE_URL=postgresql://atome:${ATOME_POSTGRES_PASSWORD}@postgres:5432/atome_studio
+      - API_KEY=${ATOME_API_KEY:?set ATOME_API_KEY in Coolify env}
+      - ADMIN_EMAIL=${ATOME_ADMIN_EMAIL:-admin@atome.studio}
+      - ADMIN_PASSWORD=${ATOME_ADMIN_PASSWORD:?set ATOME_ADMIN_PASSWORD in Coolify env}
+      - ADMIN_NAME=${ATOME_ADMIN_NAME:-Super Admin}
+      - ADMIN_ALLOWED_IPS=${ATOME_ADMIN_ALLOWED_IPS}
+      - JWT_SECRET=${ATOME_JWT_SECRET:?set ATOME_JWT_SECRET in Coolify env}
+      - CF_API_TOKEN=${ATOME_CF_API_TOKEN}
+      - CF_ACCOUNT_ID=${ATOME_CF_ACCOUNT_ID}
+      - PH_API_KEY=${ATOME_PH_API_KEY}
+      - PH_PROJECT_ID=${ATOME_PH_PROJECT_ID}
+      - POSTMAN_API_KEY=${ATOME_POSTMAN_API_KEY}
+      - MINIO_URL=${ATOME_MINIO_URL:-https://10.25.172.208:9000}
+      - MINIO_PUBLIC_URL=${ATOME_MINIO_PUBLIC_URL:-https://10.25.172.208:9000}
+      - MINIO_BUCKET=${ATOME_MINIO_BUCKET:-atome-videos}
+      - MINIO_ACCESS_KEY=${ATOME_MINIO_ACCESS_KEY:?set ATOME_MINIO_ACCESS_KEY in Coolify env}
+      - MINIO_SECRET_KEY=${ATOME_MINIO_SECRET_KEY:?set ATOME_MINIO_SECRET_KEY in Coolify env}
+      - MINIO_REGION=${ATOME_MINIO_REGION:-us-east-1}
+      - MINIO_TLS_VERIFY=${ATOME_MINIO_TLS_VERIFY:-false}
+      - NODE_TLS_REJECT_UNAUTHORIZED=${ATOME_NODE_TLS_REJECT_UNAUTHORIZED:-0}
+      - SPORTZAVOD_URL=${ATOME_SPORTZAVOD_URL:-http://host.docker.internal:8000}
+      - CONTENTZAVOD_URL=${ATOME_CONTENTZAVOD_URL:-http://contentzavod:8002}
+      - ORCHESTRATOR_URL=${ATOME_ORCHESTRATOR_URL:-http://orchestrator:8001}
+      # cross-stack link, now co-located: PLAIN service name (Coolify drops custom aliases)
+      - STREAMCUT_URL=${ATOME_STREAMCUT_URL:-http://backend:8000}
+      - STREAMCUT_SERVICE_PASSWORD=${ATOME_STREAMCUT_SERVICE_PASSWORD:?set ATOME_STREAMCUT_SERVICE_PASSWORD in Coolify env}
+      - AGENTMUSIC_URL=${ATOME_AGENTMUSIC_URL:-http://host.docker.internal:18008}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  web:
+    image: atome-studio-web:latest
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      # staging temp 18094; cutover -> 8094 (CF atome.atom-farm.com -> https://localhost:8094)
+      - "${ATOME_WEB_BIND:-0.0.0.0}:${ATOME_WEB_PORT:-18094}:443"
+    environment:
+      - PORT=443
+      - API_INTERNAL_URL=http://api:3001
+    volumes:
+      # self-signed certs adopted in place from the atome-studio repo (not in this repo)
+      - /home/atom/repos/atome-studio/certs:/etc/nginx/certs:ro
+    depends_on:
+      - api
