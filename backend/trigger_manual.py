@@ -52,5 +52,5 @@ print(f"Triggering job {job_id} for URL {FAKE_URL}...")
 celery_app.send_task("process_video", args=[job_id, FAKE_URL, options], task_id=job_id)
 print(f"\nSUCCESS! Job ID: {job_id}")
 print(
-    f"Check progress in your dashboard or with: docker exec streamcut-backend-1 python -c \"import redis; r=redis.from_url('{REDIS_URL}'); print(r.get('job:{job_id}:state'))\""
+    f"Check progress in your dashboard or with: docker exec \"$(docker ps -q -f label=com.docker.compose.service=backend)\" python -c \"import redis; r=redis.from_url('{REDIS_URL}'); print(r.get('job:{job_id}:state'))\""
 )
