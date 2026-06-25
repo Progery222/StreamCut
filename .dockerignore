@@ -10,7 +10,6 @@ __pycache__
 .env.*
 
 storage
-frontend
 tests
 docs
 qa_*.py
