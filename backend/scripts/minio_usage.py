@@ -4,9 +4,10 @@ Shows per-prefix object count, size, and age span so you can watch how full the
 shared MinIO drive is getting (the `processed/` prefix is the one that grows).
 Touches nothing — pure listing.
 
-Usage (on the prod host):
-    docker exec streamcut-backend python -m scripts.minio_usage
-    docker exec streamcut-backend python -m scripts.minio_usage --prefix processed/
+Usage (on the prod host). The backend container name varies (raw-compose vs
+Coolify `<svc>-<hash>`), so resolve it by its compose-service label:
+    docker exec "$(docker ps -q -f label=com.docker.compose.service=backend)" python -m scripts.minio_usage
+    docker exec "$(docker ps -q -f label=com.docker.compose.service=backend)" python -m scripts.minio_usage --prefix processed/
 
 Requires .env with MINIO_URL, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET.
 """

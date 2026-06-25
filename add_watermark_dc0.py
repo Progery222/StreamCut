@@ -2,6 +2,24 @@ import os
 import subprocess
 from pathlib import Path
 
+
+def _container(service: str) -> str:
+    """Resolve the running container name for a compose service.
+
+    Robust to raw-compose, Coolify (``<svc>-<hash>``) and local-dev
+    (``streamcut-worker-1``) naming by matching the compose-service label.
+    """
+    names = subprocess.run(
+        ["docker", "ps", "--format", "{{.Names}}",
+         "--filter", f"label=com.docker.compose.service={service}"],
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    if not names:
+        raise SystemExit(f"No running container for compose service '{service}'")
+    return names[0]
+
+
 # Paths
 BASE_DIR = Path("c:/Projects/StreamCut")
 STORAGE_DIR = BASE_DIR / "storage"
@@ -40,7 +58,7 @@ def create_placeholder_logo():
         [
             "docker",
             "exec",
-            "streamcut-worker-1",
+            _container("worker"),
             "ffmpeg",
             "-y",
             "-f",
@@ -76,7 +94,7 @@ def add_watermark_to_file(file_name: str):
     cmd = [
         "docker",
         "exec",
-        "streamcut-worker-1",
+        _container("worker"),
         "ffmpeg",
         "-y",
         "-i",
