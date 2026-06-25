@@ -16,14 +16,19 @@
 # resolves ${VAR:-default} for volume SOURCES to the DEFAULT (ignores app env), so
 # all stateful bind sources are HARDCODED literals (cutover lesson).
 #
-# CROSS-CALL: atome `api` reaches streamcut `backend` via the HOST gateway
-# (http://host.docker.internal:18003), the same pattern atome already uses for
-# SPORTZAVOD_URL / AGENTMUSIC_URL. That is why backend publishes on 0.0.0.0 (not
-# loopback): the host port must be reachable from the atome container's namespace.
-# (Coolify 4.x ignores `external:` networks and drops compose aliases, so a shared
-# docker network is NOT a reliable bridge here.)
+# CROSS-CALL: atome `api` reaches `backend` over the dedicated external network
+# `studio-link` (backend joins it; `backend` service-name resolves there). A
+# DEDICATED 2-member net (no redis/postgres) is used on purpose — the shared
+# `coolify` net has coolify-redis aliased `redis`, which collides with this stack's
+# broker `redis://redis:6379` and broke generation once. backend stays on `default`
+# too so redis/flaresolverr resolve to the streamcut services. Host networking does
+# NOT work on by01 (firewall FORWARD DROP). Net must exist: `docker network create studio-link`.
 # ----------------------------------------------------------------------------
 name: streamcut
+
+networks:
+  studio-link:
+    external: true
 
 services:
   redis:
@@ -49,7 +54,6 @@ services:
     cpus: ${SC_BACKEND_CPUS:-2.0}
     pids_limit: ${SC_BACKEND_PIDS_LIMIT:-512}
     ports:
-      # 0.0.0.0 (not loopback) so atome can reach this via host.docker.internal:18003.
       - "${SC_BACKEND_BIND:-0.0.0.0}:${SC_BACKEND_HOST_PORT:-18003}:8000"
     env_file:
       - path: .env
@@ -68,6 +72,9 @@ services:
       - /home/atom/repos/streamcut/storage:/app/storage
       - /home/atom/Видео:/local_videos:ro
       - /home/atom/streamcut-output:/local_output:rw
+    networks:
+      - default
+      - studio-link
     depends_on:
       redis:
         condition: service_started
