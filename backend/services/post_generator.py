@@ -73,12 +73,16 @@ class PostGenerator:
         else:
             import httpx
 
+            from services.openai_http import openai_http_client
+
             # Mirror analyzer's client: a hung OpenAI socket must not pin a Celery slot for the
             # SDK default 600s. Bounded timeout + retries.
+            timeout = httpx.Timeout(300.0, connect=30.0)
             self.client = AsyncOpenAI(
                 api_key=settings.openai_api_key,
-                timeout=httpx.Timeout(300.0, connect=30.0),
+                timeout=timeout,
                 max_retries=3,
+                http_client=openai_http_client(timeout),
             )
             logger.info("Генератор постов: OpenAI GPT-4o-mini")
 

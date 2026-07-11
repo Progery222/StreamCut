@@ -12,6 +12,7 @@ from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
 from utils.helpers import communicate_with_timeout as _communicate
 
 from services.gpu_gate import gpu_slot
+from services.openai_http import openai_http_client
 
 _HTTP_TIMEOUT = httpx.Timeout(300.0, connect=30.0)
 _TRANSIENT_ERRORS = (APITimeoutError, APIConnectionError, httpx.TimeoutException, httpx.ConnectError)
@@ -94,6 +95,7 @@ class AudioTranscriber:
                 api_key=settings.openai_api_key,
                 timeout=_HTTP_TIMEOUT,
                 max_retries=3,
+                http_client=openai_http_client(_HTTP_TIMEOUT),
             )
             self.model_name = settings.openai_whisper_model
             logger.info("Транскрипция: OpenAI Whisper")
@@ -108,6 +110,7 @@ class AudioTranscriber:
                 api_key=settings.openai_api_key,
                 timeout=_HTTP_TIMEOUT,
                 max_retries=3,
+                http_client=openai_http_client(_HTTP_TIMEOUT),
             )
             self._fallback_model = settings.openai_whisper_model
 

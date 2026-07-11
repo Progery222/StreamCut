@@ -8,6 +8,10 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     cors_origins: str = "*"
     openai_api_key: str
+    # Forward proxy for OpenAI traffic ONLY (e.g. http://146.103.120.54:3128). Needed when the
+    # server egress is geo-blocked by OpenAI and the CF AI Gateway lands on a blocked colo (MSQ).
+    # Scoped on purpose: a global HTTPS_PROXY would also route yt-dlp video downloads.
+    openai_proxy: str = ""
     redis_url: str = "redis://localhost:6379/0"
     storage_path: str = "/app/storage"
     music_path: str = "/app/music"
