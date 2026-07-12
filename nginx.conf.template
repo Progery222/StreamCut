@@ -27,7 +27,11 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_read_timeout ${NGINX_PROXY_READ_TIMEOUT};
         proxy_connect_timeout ${NGINX_PROXY_CONNECT_TIMEOUT};
-        proxy_buffering off;
+        # Buffering ON is load-bearing here: the backend streams mp4 straight from
+        # MinIO, and with an unbuffered pipe a slow client stalls the S3 read until
+        # MinIO FINs it mid-body (truncated downloads, botocore IncompleteRead —
+        # audit 2026-07-11). nginx must absorb at LAN speed and drip to the client.
+        proxy_max_temp_file_size 512m;
     }
 
     location = /openapi.json {
