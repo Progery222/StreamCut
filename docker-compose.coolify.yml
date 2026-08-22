@@ -18,11 +18,16 @@
 #
 # CROSS-CALL: atome `api` reaches `backend` over the dedicated external network
 # `studio-link` (backend joins it; `backend` service-name resolves there). A
-# DEDICATED 2-member net (no redis/postgres) is used on purpose — the shared
-# `coolify` net has coolify-redis aliased `redis`, which collides with this stack's
-# broker `redis://redis:6379` and broke generation once. backend stays on `default`
-# too so redis/flaresolverr resolve to the streamcut services. Host networking does
-# NOT work on by01 (firewall FORWARD DROP). Net must exist: `docker network create studio-link`.
+# DEDICATED 2-member net (no redis/postgres) is used on purpose. backend stays on
+# `default` too so the broker/flaresolverr resolve to the streamcut services. Host
+# networking does NOT work on by01 (firewall FORWARD DROP). Net must exist:
+# `docker network create studio-link`.
+#
+# BROKER NAME: the service is `sc-redis`, NOT `redis`. This stack also joins the shared
+# `coolify` net (for egress-gateway), where coolify-redis is aliased `redis` — a plain
+# `redis` name resolves round-robin between the two and every unlucky connection dies
+# with `Authentication required` (broke generation twice: 2026-06-25, 2026-08-22).
+# Keep the name unique; do NOT rename it back.
 # ----------------------------------------------------------------------------
 name: streamcut
 
@@ -31,7 +36,7 @@ networks:
     external: true
 
 services:
-  redis:
+  sc-redis:
     image: redis:7-alpine
     pull_policy: missing
     restart: unless-stopped
@@ -59,7 +64,7 @@ services:
       - path: .env
         required: false
     environment:
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis://sc-redis:6379/0
       STORAGE_PATH: /app/storage
       STREAMCUT_BACKEND_CONTAINER_PORT: "8000"
       FLARESOLVERR_TIMEOUT_MS: ${FLARESOLVERR_TIMEOUT_MS:-120000}
@@ -76,7 +81,7 @@ services:
       - default
       - studio-link
     depends_on:
-      redis:
+      sc-redis:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
@@ -99,7 +104,7 @@ services:
       - path: .env
         required: false
     environment:
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis://sc-redis:6379/0
       STORAGE_PATH: /app/storage
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
       FLARESOLVERR_TIMEOUT_MS: ${FLARESOLVERR_TIMEOUT_MS:-120000}
@@ -114,7 +119,7 @@ services:
       - /home/atom/streamcut-output:/local_output:rw
       - /var/lib/docker/volumes/streamcut_streamcut_hf_cache/_data:/root/.cache/huggingface
     depends_on:
-      redis:
+      sc-redis:
         condition: service_started
     deploy:
       # 1 in production; set SC_WORKER_REPLICAS=0 for any non-cutover staging.
