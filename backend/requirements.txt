@@ -3,7 +3,7 @@ fastapi==0.111.0
 uvicorn[standard]==0.30.0
 celery==5.3.6
 redis==5.0.4
-yt-dlp>=2025.3.31
+yt-dlp>=2026.8.19
 curl_cffi>=0.7.0,<0.15
 openai>=1.60.0
 # Local GPU transcription (faster-whisper runs on CUDA via CTranslate2).

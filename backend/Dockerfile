@@ -9,6 +9,19 @@ RUN apt-get update && apt-get install -y \
     wget \
     && rm -rf /var/lib/apt/lists/*
 
+# yt-dlp needs a JavaScript runtime to run YouTube's player JS (signature / nsig
+# deobfuscation). Without one it silently falls back to the few clients that need no
+# JS (android_vr, visionos) — YouTube retires those periodically and every download
+# then dies with "HTTP Error 403: Forbidden" (happened 2026-08-22). deno is the
+# runtime yt-dlp enables by default.
+ARG DENO_VERSION=v2.9.5
+RUN wget -q -O /tmp/deno.zip \
+        "https://github.com/denoland/deno/releases/download/${DENO_VERSION}/deno-x86_64-unknown-linux-gnu.zip" \
+    && python -c "import zipfile; zipfile.ZipFile('/tmp/deno.zip').extractall('/usr/local/bin')" \
+    && chmod +x /usr/local/bin/deno \
+    && rm /tmp/deno.zip \
+    && deno --version
+
 WORKDIR /app
 
 COPY requirements.txt ./
@@ -35,6 +48,10 @@ COPY . .
 
 # When Railway builds with repo root as context, main.py ends up in backend/
 RUN if [ -f backend/main.py ]; then cp -r backend/* . ; fi
+
+# Always ship the newest yt-dlp: the pin in requirements.txt only sets a floor, and a
+# months-old extractor is the single most common cause of download failures.
+RUN pip install --no-cache-dir --upgrade yt-dlp
 
 # Download YOLO model during build
 RUN python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"
