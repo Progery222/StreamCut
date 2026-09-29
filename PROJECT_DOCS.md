@@ -412,7 +412,8 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 | GET | `/jobs` | Список всех задач пользователя |
 | GET | `/jobs/{job_id}` | Статус задачи |
 | DELETE | `/jobs/{job_id}` | Удалить задачу и файлы |
-| GET | `/jobs/{job_id}/zip` | Скачать все шортсы архивом |
+| GET | `/jobs/{job_id}/zip` | Скачать все шортсы архивом (+ `descriptions.txt`, если есть) |
+| GET | `/jobs/{job_id}/shorts/{index}/zip` | Скачать один шортс: MP4 + `<имя>.txt` с заголовком/описанием |
 
 **POST /jobs body:**
 ```json

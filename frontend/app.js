@@ -410,7 +410,7 @@ function showBatchResults(jobs) {
   const allShorts = [];
   const errors = [];
   jobs.forEach(job => {
-    if (job.shorts) allShorts.push(...job.shorts);
+    if (job.shorts) allShorts.push(...job.shorts.map(s => ({ ...s, job_id: job.job_id })));
     if (job.status === "error") errors.push(job.error || "Ошибка");
   });
 
@@ -440,8 +440,11 @@ function showBatchResults(jobs) {
           <span>${dur}</span>
           <span>${size}</span>
         </div>
-        <a href="${videoUrl}" class="short-download" download>Скачать MP4</a>
+        <button type="button" class="short-download">Скачать (MP4 + описание)</button>
       </div>`;
+    card.querySelector(".short-download").addEventListener("click", () => {
+      downloadShortZip(short.job_id, short.index, short.filename);
+    });
     grid.appendChild(card);
   });
 
@@ -699,8 +702,11 @@ function showResults(data) {
             <span>${dur}</span>
             <span>${size}</span>
           </div>
-          <a href="${videoUrl}" class="short-download" download>Скачать MP4</a>
+          <button type="button" class="short-download">Скачать (MP4 + описание)</button>
         </div>`;
+      card.querySelector(".short-download").addEventListener("click", () => {
+        downloadShortZip(currentJobId, short.index, short.filename);
+      });
       grid.appendChild(card);
     });
   }
@@ -1206,6 +1212,21 @@ async function downloadZip(jobId) {
     const a = document.createElement("a");
     a.href = url;
     a.download = `shorts-${jobId.slice(0, 8)}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e) { alert(e.message); }
+}
+
+async function downloadShortZip(jobId, index, filename) {
+  try {
+    const res = await fetch(`${API_BASE}/jobs/${jobId}/shorts/${index}/zip`, { headers: authHeaders() });
+    if (!res.ok) throw new Error("Ошибка скачивания");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const stem = (filename || "short").replace(/\.[^./]+$/, "") || "short";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${stem}.zip`;
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) { alert(e.message); }

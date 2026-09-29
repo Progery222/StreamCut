@@ -2,6 +2,7 @@ import logging
 import os
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import unquote
 
 import redis as redis_lib
@@ -437,6 +438,23 @@ async def download_posts_txt(job_id: str, footer: str = "", username: str = Depe
     )
 
 
+def _short_description_block(short: dict) -> str:
+    """Render one short's title/description as the text block used in descriptions.txt
+    and in the single-short ZIP's <stem>.txt."""
+    title = short.get("title") or ""
+    description = short.get("description") or ""
+    return f"Заголовок: {title}\nОписание: {description}\n"
+
+
+def _get_job_shorts(job_id: str) -> list[dict]:
+    """Job's shorts list, or [] if the job state is missing/has none — never raises."""
+    try:
+        state = job_service.get_job_state(job_id)
+    except HTTPException:
+        return []
+    return state.get("shorts") or []
+
+
 @app.get(
     "/jobs/{job_id}/zip",
     tags=["Задачи"],
@@ -453,6 +471,16 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
     buffer = io.BytesIO()
     found = False
 
+    shorts = _get_job_shorts(job_id)
+    descriptions_txt = None
+    if shorts:
+        parts = []
+        for short in sorted(shorts, key=lambda s: s.get("index", 0)):
+            parts.append(f"{short.get('index')}. {short.get('filename', '')}\n")
+            parts.append(_short_description_block(short))
+            parts.append("\n")
+        descriptions_txt = "".join(parts)
+
     # Try local files first (covers custom output_root from /jobs/local-batch)
     if job_dir.exists():
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
@@ -460,6 +488,8 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
                 if f.is_file() and f.suffix == ".mp4":
                     zf.write(f, f.name)
                     found = True
+            if found and descriptions_txt:
+                zf.writestr("descriptions.txt", descriptions_txt)
 
     # Fall back to MinIO using the same folder_name as worker uploaded under
     if not found and storage.enabled:
@@ -473,6 +503,8 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
                         filename = key.rsplit("/", 1)[-1]
                         zf.writestr(filename, data)
                         found = True
+                if found and descriptions_txt:
+                    zf.writestr("descriptions.txt", descriptions_txt)
 
     if not found:
         raise HTTPException(status_code=404, detail="Файлы не найдены")
@@ -482,6 +514,55 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
         buffer,
         media_type="application/zip",
         headers={"Content-Disposition": content_disposition(f"shorts-{job_id[:8]}.zip")},
+    )
+
+
+@app.get(
+    "/jobs/{job_id}/shorts/{index}/zip",
+    tags=["Задачи"],
+    summary="Скачать один клип ZIP",
+    description="Скачивает один готовый MP4-клип вместе с его заголовком и описанием одним ZIP-архивом.",
+)
+def download_short_zip(job_id: str, index: int, username: str = Depends(get_current_user)):
+    job_service.ensure_job_owner(job_id, username)
+
+    import io
+    import zipfile
+
+    shorts = _get_job_shorts(job_id)
+    short = next((s for s in shorts if s.get("index") == index), None)
+    if short is None:
+        raise HTTPException(status_code=404, detail="Клип не найден")
+
+    # filename comes from Redis state — keep only the basename so it can't escape job_dir
+    # or the MinIO prefix (Path(...).name drops any "/", "\\" and collapses ".."/"." to "").
+    filename = Path(short.get("filename") or "").name
+    if not filename:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+
+    job_dir, minio_prefix = job_service.get_job_storage_paths(job_id)
+    local_path = job_dir / filename
+    if local_path.is_file():
+        data = local_path.read_bytes()
+    elif storage.enabled:
+        data = storage.download_bytes(f"{minio_prefix}{filename}")
+    else:
+        data = None
+
+    if not data:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+
+    stem = Path(filename).stem or "short"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(filename, data)
+        zf.writestr(f"{stem}.txt", _short_description_block(short))
+    buffer.seek(0)
+
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": content_disposition(f"{stem}.zip")},
     )
 
 
