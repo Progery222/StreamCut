@@ -27,6 +27,7 @@ from routers.presets import router as presets_router
 from services.footage_library import FootageLibrary
 from services.jobs import JobService
 from services.storage import StorageBackendError, storage
+from starlette.background import BackgroundTask
 from utils.helpers import VIDEO_EXTENSIONS, content_disposition, resolve_under_root
 from utils.ratelimit import rate_limit
 from worker import RUMBLE_BLOCKED_MSG, celery_app
@@ -461,9 +462,10 @@ def _zip_streaming_response(tmp, filename: str) -> StreamingResponse:
     b"\\n"), so a large binary zip served straight from a BytesIO turns into hundreds of
     thousands of tiny chunks — each one a thread-pool hop, seconds of CPU per download — on
     top of holding the whole archive in memory. ``tmp`` must already contain the finished
-    zip (position doesn't matter, this seeks); it is closed once fully read or the client
-    disconnects (removing the underlying file, since tempfile.TemporaryFile is unlinked
-    on creation on POSIX)."""
+    zip (position doesn't matter, this seeks). It is closed by a background task, which
+    Starlette runs after the response on completion AND on client disconnect — the
+    generator's ``finally`` alone only runs at GC time after a disconnect, keeping the
+    unlinked temp file (up to the full ZIP size) on disk until then."""
     size = tmp.seek(0, 2)  # 2 = SEEK_END
     tmp.seek(0)
 
@@ -484,6 +486,7 @@ def _zip_streaming_response(tmp, filename: str) -> StreamingResponse:
             "Content-Disposition": content_disposition(filename),
             "Content-Length": str(size),
         },
+        background=BackgroundTask(tmp.close),
     )
 
 
