@@ -1205,6 +1205,53 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
         raise
 
 
+async def _reframe_clip(
+    cutter: VideoCutter, reframe_mode: str, clip_path: Path, vertical_path: Path, job_id: str, i: int
+) -> None:
+    """Reframe one clip to 9:16.
+
+    blur = the whole frame scaled down over a blurred copy of itself as background.
+    track = full-screen 9:16 crop that follows the main person across the clip.
+    ai = blur when a face is found, track otherwise. Split-screen is gone: it put a centre
+    crop on top and a face crop on the bottom, and on single-camera footage both halves ended
+    up showing the same shot — an obvious duplicated frame.
+
+    A SmartReframer() is created here, per clip, instead of once per job: a job's clips render
+    concurrently and the MediaPipe detector held by a SmartReframer instance is not thread-safe.
+    """
+    reframer = SmartReframer()
+    clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
+    try:
+        if clip_h >= clip_w:
+            await cutter.convert_to_vertical(clip_path, vertical_path)
+            return
+
+        layout = reframe_mode
+        if reframe_mode == "ai":
+            loop = asyncio.get_event_loop()
+            has_face = await loop.run_in_executor(None, reframer.is_talking_head, clip_path)
+            if not has_face:
+                async with gpu_slot(job_id):
+                    face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
+                has_face = face_box is not None
+            layout = "blur" if has_face else "track"
+
+        logger.info(f"[{job_id}] Clip {i + 1}: {layout}")
+
+        if layout == "blur":
+            await cutter.convert_to_vertical_fit(clip_path, vertical_path)
+        else:
+            async with gpu_slot(job_id):
+                keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
+            crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
+            await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
+    except Exception as reframe_err:
+        # AI reframe can fail on a single odd/edge-case clip (e.g. ffmpeg crop config).
+        # Degrade gracefully to a plain center 9:16 crop so one clip can't fail the job.
+        logger.warning(f"[{job_id}] Clip {i + 1}: AI reframe failed ({reframe_err}); falling back to center crop")
+        await cutter.convert_to_vertical(clip_path, vertical_path)
+
+
 async def _render_shorts(
     job_id: str,
     url: str,
@@ -1218,7 +1265,6 @@ async def _render_shorts(
     cutter = VideoCutter(settings.temp_path, settings.processed_path, gpu_holder=job_id)
     renderer = CaptionRenderer()
     reframe_mode = options.get("reframe_mode", "center")
-    reframer = SmartReframer() if reframe_mode == "ai" else None
 
     footage_layout = options.get("footage_layout", "none") or "none"
     footage_category = options.get("footage_category")
@@ -1294,37 +1340,9 @@ async def _render_shorts(
                 layout=footage_layout,
                 footage=footage_path,
             )
-        elif reframer:
+        elif reframe_mode in ("ai", "track", "blur"):
             await cutter.cut_clip(video_path, moment.start, moment.end, clip_path)
-            clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
-            try:
-                if clip_h < clip_w:
-                    loop = asyncio.get_event_loop()
-                    is_th = await loop.run_in_executor(None, reframer.is_talking_head, clip_path)
-                    if is_th:
-                        logger.info(f"[{job_id}] Clip {i + 1}: talking head")
-                        await cutter.convert_to_vertical_fit(clip_path, vertical_path)
-                    else:
-                        async with gpu_slot(job_id):
-                            face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
-                        if face_box:
-                            logger.info(f"[{job_id}] Clip {i + 1}: split-screen")
-                            await cutter.convert_to_vertical_split(clip_path, vertical_path, face_box, clip_w, clip_h)
-                        else:
-                            logger.info(f"[{job_id}] Clip {i + 1}: smart crop")
-                            async with gpu_slot(job_id):
-                                keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
-                            crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
-                            await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
-                else:
-                    await cutter.convert_to_vertical(clip_path, vertical_path)
-            except Exception as reframe_err:
-                # AI reframe can fail on a single odd/edge-case clip (e.g. ffmpeg crop config).
-                # Degrade gracefully to a plain center 9:16 crop so one clip can't fail the job.
-                logger.warning(
-                    f"[{job_id}] Clip {i + 1}: AI reframe failed ({reframe_err}); falling back to center crop"
-                )
-                await cutter.convert_to_vertical(clip_path, vertical_path)
+            await _reframe_clip(cutter, reframe_mode, clip_path, vertical_path, job_id, i)
         else:
             # Default center path: cut + 9:16 in a single encode (no intermediate clip file).
             await cutter.cut_and_convert_to_vertical(video_path, moment.start, moment.end, vertical_path)

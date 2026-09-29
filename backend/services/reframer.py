@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 # weights load once per process instead of once per job/SmartReframer instance).
 _yolo_lock = threading.Lock()
 _yolo_model = None
+# Ultralytics models are not thread-safe; clips call YOLO from executor threads.
+_yolo_infer_lock = threading.Lock()
 
 
 def _get_yolo():
@@ -54,7 +56,8 @@ class SmartReframer:
 
     def _detect_persons_yolo(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
         model = self._load_yolo()
-        results = model(frame, verbose=False, classes=[0])  # class 0 = person
+        with _yolo_infer_lock:
+            results = model(frame, verbose=False, classes=[0])  # class 0 = person
         boxes = []
         for r in results:
             for box in r.boxes:

@@ -260,10 +260,9 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
                     │  a) VideoCutter.cut_clip() — FFmpeg    │
                     │  b) Рефрейминг в 9:16:                 │
                     │     • center: crop по центру            │
-                    │     • ai: SmartReframer               │
-                    │       - talking head? → blur bg        │
-                    │       - face detected? → split-screen  │
-                    │       - else → smart YOLO crop track  │
+                    │     • blur: размытый фон, весь кадр    │
+                    │     • track: полноэкранный YOLO-кроп   │
+                    │     • ai: face found → blur, else track│
                     │  c) CaptionRenderer.render_captions()  │
                     │     • ASS субтитры (6 стилей)          │
                     │     • Hook текст первые 3 сек          │
@@ -346,18 +345,19 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 | `cut_clip()` | Вырезает клип: libx264, crf=23, fast preset |
 | `convert_to_vertical()` | Центральный кроп 9:16 → scale 1080×1920 |
 | `convert_to_vertical_fit()` | Talking head: размытый фон (gblur=30) + видео поверх |
-| `convert_to_vertical_split()` | Split-screen: контент (60%) + лицо снизу (40%) |
 | `convert_to_vertical_smart()` | Умный кроп с плавным следованием за субъектом |
 
 ### `services/reframer.py` — SmartReframer
 
 Умный рефрейминг горизонтальных видео в вертикальные (YOLOv8n + MediaPipe).
 
-**Логика выбора (при `reframe_mode=ai`):**
-1. Видео уже вертикальное → просто scale
-2. `is_talking_head()` — лицо занимает >3% площади кадра → blur-bg режим
-3. `detect_face_region()` — найдено лицо → **split-screen** (контент + лицо)
-4. Иначе → `compute_crop_trajectory()` → плавное следование через EMA (α=0.15)
+**Режимы (`reframe_mode`):**
+- `center` — центральный кроп 9:16 без анализа кадра
+- `blur` — весь кадр поверх размытой копии фона (без кропа)
+- `track` — полноэкранный кроп 9:16, плавно следующий за объектом (`compute_crop_trajectory()`, EMA α=0.15)
+- `ai` — автовыбор на каждый клип: вертикальное видео → просто scale; найдено лицо
+  (`is_talking_head()` или `detect_face_region()`) → как `blur`; иначе → как `track`.
+  Split-screen убран: он показывал один и тот же план дважды.
 
 ### `services/caption_renderer.py` — CaptionRenderer
 

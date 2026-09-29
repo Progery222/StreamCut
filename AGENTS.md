@@ -96,8 +96,8 @@ Parallelism: up to 3 clips rendered simultaneously via `asyncio.Semaphore(3)`.
 - Clips pick footage by category with anti-duplication per batch/session via Redis
 
 ### Reframing (`services/reframer.py`)
-- `reframe_mode`: `"center"` (default) or `"ai"`
-- AI mode: talking-head detection → fit; face detected → split-screen; otherwise → smart crop trajectory
+- `reframe_mode`: `"center"` (default), `"ai"`, `"track"`, or `"blur"`
+- AI mode: face found (talking-head or small-face detection) → same as `blur`; otherwise → same as `track` (no split-screen — it used to show the same shot twice)
 
 ### Captions (`services/caption_renderer.py`)
 - `caption_position`: `"auto"` adapts to layout; `"fixed_bottom"` forces y≈1420
