@@ -442,8 +442,8 @@ function showBatchResults(jobs) {
         </div>
         <button type="button" class="short-download">Скачать (MP4 + описание)</button>
       </div>`;
-    card.querySelector(".short-download").addEventListener("click", () => {
-      downloadShortZip(short.job_id, short.index, short.filename);
+    card.querySelector(".short-download").addEventListener("click", (event) => {
+      downloadShortZip(event.currentTarget, short.job_id, short.index, short.filename);
     });
     grid.appendChild(card);
   });
@@ -704,8 +704,10 @@ function showResults(data) {
           </div>
           <button type="button" class="short-download">Скачать (MP4 + описание)</button>
         </div>`;
-      card.querySelector(".short-download").addEventListener("click", () => {
-        downloadShortZip(currentJobId, short.index, short.filename);
+      card.querySelector(".short-download").addEventListener("click", (event) => {
+        // Captured from the rendered `data`, not the global currentJobId at click time —
+        // that global can move on to a different job between render and click.
+        downloadShortZip(event.currentTarget, data.job_id, short.index, short.filename);
       });
       grid.appendChild(card);
     });
@@ -1217,10 +1219,18 @@ async function downloadZip(jobId) {
   } catch (e) { alert(e.message); }
 }
 
-async function downloadShortZip(jobId, index, filename) {
+async function downloadShortZip(button, jobId, index, filename) {
+  if (button) button.disabled = true;
   try {
     const res = await fetch(`${API_BASE}/jobs/${jobId}/shorts/${index}/zip`, { headers: authHeaders() });
-    if (!res.ok) throw new Error("Ошибка скачивания");
+    if (!res.ok) {
+      let message = "Ошибка скачивания";
+      try {
+        const body = await res.json();
+        if (body && body.detail) message = body.detail;
+      } catch (_) { /* not JSON — keep the generic message */ }
+      throw new Error(message);
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const stem = (filename || "short").replace(/\.[^./]+$/, "") || "short";
@@ -1230,6 +1240,7 @@ async function downloadShortZip(jobId, index, filename) {
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) { alert(e.message); }
+  finally { if (button) button.disabled = false; }
 }
 
 // === Utils ===

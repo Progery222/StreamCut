@@ -455,6 +455,38 @@ def _get_job_shorts(job_id: str) -> list[dict]:
     return state.get("shorts") or []
 
 
+def _zip_streaming_response(tmp, filename: str) -> StreamingResponse:
+    """Stream an already-written ZIP temp file back in 1 MiB chunks instead of returning it
+    as a BytesIO. Starlette iterates a bytes-like response body LINE BY LINE (split on
+    b"\\n"), so a large binary zip served straight from a BytesIO turns into hundreds of
+    thousands of tiny chunks — each one a thread-pool hop, seconds of CPU per download — on
+    top of holding the whole archive in memory. ``tmp`` must already contain the finished
+    zip (position doesn't matter, this seeks); it is closed once fully read or the client
+    disconnects (removing the underlying file, since tempfile.TemporaryFile is unlinked
+    on creation on POSIX)."""
+    size = tmp.seek(0, 2)  # 2 = SEEK_END
+    tmp.seek(0)
+
+    def _iter_chunks():
+        try:
+            while True:
+                chunk = tmp.read(1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            tmp.close()
+
+    return StreamingResponse(
+        _iter_chunks(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": content_disposition(filename),
+            "Content-Length": str(size),
+        },
+    )
+
+
 @app.get(
     "/jobs/{job_id}/zip",
     tags=["Задачи"],
@@ -464,11 +496,11 @@ def _get_job_shorts(job_id: str) -> list[dict]:
 def download_zip(job_id: str, username: str = Depends(get_current_user)):
     job_service.ensure_job_owner(job_id, username)
 
-    import io
+    import tempfile
     import zipfile
 
     job_dir, minio_prefix = job_service.get_job_storage_paths(job_id)
-    buffer = io.BytesIO()
+    tmp = tempfile.TemporaryFile()
     found = False
 
     shorts = _get_job_shorts(job_id)
@@ -483,10 +515,10 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
 
     # Try local files first (covers custom output_root from /jobs/local-batch)
     if job_dir.exists():
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
             for f in job_dir.iterdir():
                 if f.is_file() and f.suffix == ".mp4":
-                    zf.write(f, f.name)
+                    zf.write(f, f.name)  # streams straight from disk, no in-memory copy
                     found = True
             if found and descriptions_txt:
                 zf.writestr("descriptions.txt", descriptions_txt)
@@ -496,7 +528,7 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
         keys = storage.list_keys(minio_prefix)
         mp4_keys = [k for k in keys if k.endswith(".mp4")]
         if mp4_keys:
-            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
                 for key in mp4_keys:
                     data = storage.download_bytes(key)
                     if data:
@@ -507,14 +539,10 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
                     zf.writestr("descriptions.txt", descriptions_txt)
 
     if not found:
+        tmp.close()
         raise HTTPException(status_code=404, detail="Файлы не найдены")
 
-    buffer.seek(0)
-    return StreamingResponse(
-        buffer,
-        media_type="application/zip",
-        headers={"Content-Disposition": content_disposition(f"shorts-{job_id[:8]}.zip")},
-    )
+    return _zip_streaming_response(tmp, f"shorts-{job_id[:8]}.zip")
 
 
 @app.get(
@@ -526,7 +554,8 @@ def download_zip(job_id: str, username: str = Depends(get_current_user)):
 def download_short_zip(job_id: str, index: int, username: str = Depends(get_current_user)):
     job_service.ensure_job_owner(job_id, username)
 
-    import io
+    import re
+    import tempfile
     import zipfile
 
     shorts = _get_job_shorts(job_id)
@@ -534,36 +563,37 @@ def download_short_zip(job_id: str, index: int, username: str = Depends(get_curr
     if short is None:
         raise HTTPException(status_code=404, detail="Клип не найден")
 
-    # filename comes from Redis state — keep only the basename so it can't escape job_dir
-    # or the MinIO prefix (Path(...).name drops any "/", "\\" and collapses ".."/"." to "").
+    # filename comes from Redis state. Path(...).name strips "/"-separated directory
+    # components, but NOT "\\" (not a separator on POSIX, where this runs — a filename can
+    # legally contain a literal backslash) and does NOT collapse a bare ".."/"." (e.g.
+    # PurePosixPath("..").name == ".."). So the real guard is the pattern below: every
+    # filename the worker can produce is exactly worker._safe_filename's output (word chars,
+    # which includes Cyrillic, plus "-") sandwiched in "short_{n}_{...}.mp4" — nothing outside
+    # [\w.-]+\.mp4 is ever a real clip, which also rules out "..", ".", and any separator.
     filename = Path(short.get("filename") or "").name
-    if not filename:
+    if not re.fullmatch(r"[\w.-]+\.mp4", filename):
         raise HTTPException(status_code=404, detail="Файл не найден")
 
     job_dir, minio_prefix = job_service.get_job_storage_paths(job_id)
     local_path = job_dir / filename
-    if local_path.is_file():
-        data = local_path.read_bytes()
-    elif storage.enabled:
-        data = storage.download_bytes(f"{minio_prefix}{filename}")
-    else:
-        data = None
 
-    if not data:
-        raise HTTPException(status_code=404, detail="Файл не найден")
+    minio_data = None
+    if not local_path.is_file():
+        if storage.enabled:
+            minio_data = storage.download_bytes(f"{minio_prefix}{filename}")
+        if not minio_data:
+            raise HTTPException(status_code=404, detail="Файл не найден")
 
     stem = Path(filename).stem or "short"
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
-        zf.writestr(filename, data)
+    tmp = tempfile.TemporaryFile()
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
+        if minio_data is not None:
+            zf.writestr(filename, minio_data)
+        else:
+            zf.write(local_path, filename)  # streams straight from disk, no in-memory copy
         zf.writestr(f"{stem}.txt", _short_description_block(short))
-    buffer.seek(0)
 
-    return StreamingResponse(
-        buffer,
-        media_type="application/zip",
-        headers={"Content-Disposition": content_disposition(f"{stem}.zip")},
-    )
+    return _zip_streaming_response(tmp, f"{stem}.zip")
 
 
 @app.delete(

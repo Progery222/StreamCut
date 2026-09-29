@@ -86,6 +86,7 @@ def test_job_zip_contains_descriptions_txt_for_every_short(client, _isolate_redi
 
     resp = client.get(f"/jobs/{job_id}/zip")
     assert resp.status_code == 200
+    assert resp.headers["content-length"] == str(len(resp.content))
 
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         assert sorted(zf.namelist()) == ["descriptions.txt", "short_1_a.mp4", "short_2_b.mp4"]
@@ -126,6 +127,41 @@ def test_job_zip_without_shorts_in_state_has_no_descriptions_txt(client, _isolat
         assert zf.namelist() == ["short_1.mp4"]
 
 
+def test_job_zip_minio_branch_contains_descriptions_txt(client, _isolate_redis, monkeypatch):
+    job_id = "aaaaaaaa-3333-3333-3333-333333333333"
+    folder = "MinioJobFolder"
+    _isolate_redis.set(f"job:{job_id}:owner", b"guest")
+    _isolate_redis.set(
+        f"job:{job_id}:state",
+        json.dumps({"output_folder_name": folder, "status": "done", "shorts": _shorts_payload()}),
+    )
+    # No local job_dir for this job (no output_root, and settings.processed_path/folder
+    # doesn't exist), so download_zip must fall through to the MinIO branch.
+
+    monkeypatch.setattr(settings, "minio_url", "https://m.test", raising=False)
+    monkeypatch.setattr(settings, "minio_access_key", "AK", raising=False)
+    monkeypatch.setattr(settings, "minio_secret_key", "SK", raising=False)
+    monkeypatch.setattr(settings, "minio_bucket", "b", raising=False)
+
+    monkeypatch.setattr(
+        storage,
+        "list_keys",
+        lambda prefix: [f"processed/{folder}/short_1_a.mp4", f"processed/{folder}/short_2_b.mp4"],
+    )
+    monkeypatch.setattr(storage, "download_bytes", lambda key: b"fake-mp4-bytes")
+
+    resp = client.get(f"/jobs/{job_id}/zip")
+    assert resp.status_code == 200
+    assert resp.headers["content-length"] == str(len(resp.content))
+
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        assert sorted(zf.namelist()) == ["descriptions.txt", "short_1_a.mp4", "short_2_b.mp4"]
+        text = zf.read("descriptions.txt").decode("utf-8")
+
+    assert "Заголовок: Title A" in text
+    assert "Заголовок: Title B" in text
+
+
 # ── GET /jobs/{job_id}/shorts/{index}/zip ──────────────────────────────────
 
 
@@ -136,6 +172,7 @@ def test_single_short_zip_contains_exactly_mp4_and_txt(client, _isolate_redis, t
     resp = client.get(f"/jobs/{job_id}/shorts/1/zip")
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/zip"
+    assert resp.headers["content-length"] == str(len(resp.content))
 
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         assert sorted(zf.namelist()) == ["short_1_a.mp4", "short_1_a.txt"]
@@ -181,6 +218,7 @@ def test_single_short_zip_falls_back_to_minio_when_no_local_file(client, _isolat
 
     resp = client.get(f"/jobs/{job_id}/shorts/2/zip")
     assert resp.status_code == 200
+    assert resp.headers["content-length"] == str(len(resp.content))
     assert downloaded_keys == [f"processed/{folder}/short_2_b.mp4"]
 
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
@@ -202,5 +240,52 @@ def test_single_short_zip_404_when_file_unavailable_anywhere(client, _isolate_re
     monkeypatch.setattr(settings, "r2_endpoint", "", raising=False)
 
     resp = client.get(f"/jobs/{job_id}/shorts/1/zip")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Файл не найден"
+
+
+def test_single_short_zip_403_for_another_users_job(client, _isolate_redis, tmp_path):
+    job_id = "d0d0d0d0-1111-1111-1111-111111111111"
+    _seed_job_with_local_files(_isolate_redis, job_id, "OtherUsersFolder", tmp_path, shorts=_shorts_payload())
+    _isolate_redis.set(f"job:{job_id}:owner", b"alice")  # not "guest", the default test user
+
+    resp = client.get(f"/jobs/{job_id}/shorts/1/zip")
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == "Нет доступа"
+
+
+@pytest.mark.parametrize("hostile_filename", ["../x.mp4", "..", "a\\b.mp4", "."])
+def test_single_short_zip_hostile_filename_is_404_not_500(
+    client, _isolate_redis, tmp_path, monkeypatch, hostile_filename
+):
+    """A filename that doesn't match worker._safe_filename's output shape must 404, never
+    500, and must never be used to look outside job_dir. ".." in particular used to pass
+    the old "keep only Path(...).name" guard, since PurePosixPath("..").name == ".." (it
+    is NOT collapsed to "" the way "." is) — the regex fullmatch is the real guard now.
+    "../x.mp4" collapses to the otherwise-valid basename "x.mp4" via Path(...).name and so
+    is the one case here that reaches the MinIO branch; disable it so this test can never
+    depend on (or hit) a real MinIO endpoint from the ambient environment.
+    """
+    job_id = "e0e0e0e0-1111-1111-1111-111111111111"
+    folder = "HostileFolder"
+    _isolate_redis.set(f"job:{job_id}:owner", b"guest")
+    _isolate_redis.set(
+        f"job:{job_id}:state",
+        json.dumps(
+            {
+                "output_folder_name": folder,
+                "output_root": str(tmp_path / "out"),
+                "status": "done",
+                "shorts": [{"index": 1, "filename": hostile_filename, "title": "T", "description": "D"}],
+            }
+        ),
+    )
+    (tmp_path / "out" / folder).mkdir(parents=True)
+
+    monkeypatch.setattr(settings, "minio_url", "", raising=False)
+    monkeypatch.setattr(settings, "r2_endpoint", "", raising=False)
+
+    resp = client.get(f"/jobs/{job_id}/shorts/1/zip")
+
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Файл не найден"
