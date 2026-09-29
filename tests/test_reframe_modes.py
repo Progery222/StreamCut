@@ -129,3 +129,12 @@ def test_track_failure_falls_back_to_center():
     cutter = FakeCutter()
     _run_reframe(cutter, "track")
     assert cutter.calls == ["center"]
+
+
+def test_square_source_goes_through_chosen_mode_not_center():
+    # Only strictly portrait (h > w) sources take the plain-pad shortcut; a square 1:1
+    # source must still go through the chosen mode, since convert_to_vertical only pads
+    # when height > width and would otherwise centre-crop it instead.
+    cutter = FakeCutter(dims=(1080, 1080))
+    _run_reframe(cutter, "blur")
+    assert cutter.calls == ["blur"]

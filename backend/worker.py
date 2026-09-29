@@ -1187,7 +1187,7 @@ async def _reframe_clip(
     reframer = SmartReframer()
     clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
     try:
-        if clip_h >= clip_w:
+        if clip_h > clip_w:
             await cutter.convert_to_vertical(clip_path, vertical_path)
             return
 

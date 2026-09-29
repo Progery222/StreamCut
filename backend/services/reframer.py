@@ -54,6 +54,14 @@ class SmartReframer:
             )
         return self._face_detector
 
+    def close(self) -> None:
+        """Release the MediaPipe FaceDetection graph. Left open, each instance leaks ~15 MiB
+        and 7 OS threads; callers close it in a `finally` right after they're done using it,
+        on the same thread that used it."""
+        if self._face_detector is not None:
+            self._face_detector.close()
+            self._face_detector = None
+
     def _detect_persons_yolo(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
         model = self._load_yolo()
         with _yolo_infer_lock:
@@ -118,46 +126,49 @@ class SmartReframer:
 
     def _compute_sync(self, video_path: Path, src_w: int, src_h: int) -> list[CropKeyframe]:
         cap = cv2.VideoCapture(str(video_path))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        sample_interval = max(1, int(fps / self.sample_fps))
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            sample_interval = max(1, int(fps / self.sample_fps))
 
-        crop_w = int(src_h * 9 / 16)
-        default_center = src_w // 2
+            crop_w = int(src_h * 9 / 16)
+            default_center = src_w // 2
 
-        logger.info(f"Reframer: {total_frames} frames, sample every {sample_interval}, crop_w={crop_w}")
+            logger.info(f"Reframer: {total_frames} frames, sample every {sample_interval}, crop_w={crop_w}")
 
-        keyframes = []
-        frame_idx = 0
+            keyframes = []
+            frame_idx = 0
 
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
 
-            if frame_idx % sample_interval == 0:
-                time_sec = frame_idx / fps
+                if frame_idx % sample_interval == 0:
+                    time_sec = frame_idx / fps
 
-                boxes = self._detect_persons_yolo(frame)
-                if not boxes:
-                    boxes = self._detect_faces_mediapipe(frame)
+                    boxes = self._detect_persons_yolo(frame)
+                    if not boxes:
+                        boxes = self._detect_faces_mediapipe(frame)
 
-                x_center = self._dominant_x_center(boxes)
-                if x_center is None:
-                    x_center = default_center
+                    x_center = self._dominant_x_center(boxes)
+                    if x_center is None:
+                        x_center = default_center
 
-                keyframes.append(CropKeyframe(time=time_sec, x_center=x_center))
+                    keyframes.append(CropKeyframe(time=time_sec, x_center=x_center))
 
-            frame_idx += 1
+                frame_idx += 1
 
-        cap.release()
+            cap.release()
 
-        if not keyframes:
-            return [CropKeyframe(time=0, x_center=default_center)]
+            if not keyframes:
+                return [CropKeyframe(time=0, x_center=default_center)]
 
-        smoothed = self._smooth_keyframes(keyframes, src_w, crop_w)
-        logger.info(f"Reframer: {len(smoothed)} keyframes computed")
-        return smoothed
+            smoothed = self._smooth_keyframes(keyframes, src_w, crop_w)
+            logger.info(f"Reframer: {len(smoothed)} keyframes computed")
+            return smoothed
+        finally:
+            self.close()
 
     def detect_face_region(self, video_path: Path) -> tuple[int, int, int, int] | None:
         """Находит среднюю позицию лица на нескольких кадрах."""
@@ -169,42 +180,45 @@ class SmartReframer:
 
     def _detect_face_region_inner(self, video_path: Path) -> tuple[int, int, int, int] | None:
         cap = cv2.VideoCapture(str(video_path))
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        try:
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-        sample_frames = [int(total_frames * p) for p in [0.05, 0.2, 0.4, 0.6, 0.8]]
-        all_faces = []
+            sample_frames = [int(total_frames * p) for p in [0.05, 0.2, 0.4, 0.6, 0.8]]
+            all_faces = []
 
-        for frame_num in sample_frames:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
-            ret, frame = cap.read()
-            if not ret or frame is None:
-                continue
+            for frame_num in sample_frames:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    continue
 
-            self._load_face_detector(force_new=True)
-            faces = self._detect_faces_mediapipe(frame)
-            if not faces:
-                # Fallback: YOLO person detection — берём верхнюю часть bbox как "лицо"
-                persons = self._detect_persons_yolo(frame)
-                for px1, py1, px2, py2 in persons:
-                    head_h = (py2 - py1) // 3  # верхняя треть = голова
-                    faces.append((px1, py1, px2, py1 + head_h))
+                self._load_face_detector(force_new=True)
+                faces = self._detect_faces_mediapipe(frame)
+                if not faces:
+                    # Fallback: YOLO person detection — берём верхнюю часть bbox как "лицо"
+                    persons = self._detect_persons_yolo(frame)
+                    for px1, py1, px2, py2 in persons:
+                        head_h = (py2 - py1) // 3  # верхняя треть = голова
+                        faces.append((px1, py1, px2, py1 + head_h))
 
-            if faces:
-                all_faces.extend(faces)
+                if faces:
+                    all_faces.extend(faces)
 
-        cap.release()
+            cap.release()
 
-        if not all_faces:
-            logger.info("Face detection: лицо не найдено ни на одном кадре")
-            return None
+            if not all_faces:
+                logger.info("Face detection: лицо не найдено ни на одном кадре")
+                return None
 
-        avg_x1 = int(np.mean([f[0] for f in all_faces]))
-        avg_y1 = int(np.mean([f[1] for f in all_faces]))
-        avg_x2 = int(np.mean([f[2] for f in all_faces]))
-        avg_y2 = int(np.mean([f[3] for f in all_faces]))
+            avg_x1 = int(np.mean([f[0] for f in all_faces]))
+            avg_y1 = int(np.mean([f[1] for f in all_faces]))
+            avg_x2 = int(np.mean([f[2] for f in all_faces]))
+            avg_y2 = int(np.mean([f[3] for f in all_faces]))
 
-        logger.info(f"Face region: ({avg_x1},{avg_y1})-({avg_x2},{avg_y2})")
-        return (avg_x1, avg_y1, avg_x2, avg_y2)
+            logger.info(f"Face region: ({avg_x1},{avg_y1})-({avg_x2},{avg_y2})")
+            return (avg_x1, avg_y1, avg_x2, avg_y2)
+        finally:
+            self.close()
 
     def is_talking_head(self, video_path: Path) -> bool:
         """Определяет: talking head (лицо крупно) или скринкаст (лицо мелко в углу)."""
@@ -245,6 +259,8 @@ class SmartReframer:
         except Exception as e:
             logger.warning(f"is_talking_head error: {e}")
             return True  # fallback: assume talking head (safer — no crop)
+        finally:
+            self.close()
         return is_th
 
     def generate_crop_filter(
