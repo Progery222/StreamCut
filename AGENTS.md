@@ -5,7 +5,7 @@
 ## Stack & Architecture
 
 - **Backend**: Python 3.11, FastAPI, Celery (Redis broker), Pydantic Settings
-- **AI / ML**: faster-whisper (transcription), OpenAI GPT-4o-mini (analysis), YOLOv8 (reframing), MediaPipe
+- **AI / ML**: faster-whisper (transcription), an OpenAI-compatible LLM configured by `ANALYZER_OPENAI_MODEL` (+ `LLM_BASE_URL`/`LLM_API_KEY`, e.g. OpenRouter) for analysis, YOLOv8 (reframing), MediaPipe
 - **Video**: yt-dlp, FFmpeg, OpenCV
 - **Frontend**: Vanilla HTML/CSS/JS (no framework), served by nginx
 - **Deploy**: Docker Compose (redis, backend, worker, nginx)
@@ -96,8 +96,8 @@ Parallelism: up to 3 clips rendered simultaneously via `asyncio.Semaphore(3)`.
 - Clips pick footage by category with anti-duplication per batch/session via Redis
 
 ### Reframing (`services/reframer.py`)
-- `reframe_mode`: `"center"` (default) or `"ai"`
-- AI mode: talking-head detection → fit; face detected → split-screen; otherwise → smart crop trajectory
+- `reframe_mode`: `"center"` (default), `"ai"`, `"track"`, or `"blur"`
+- AI mode: face found (talking-head or small-face detection) → same as `blur`; otherwise → same as `track` (no split-screen — it used to show the same shot twice)
 
 ### Captions (`services/caption_renderer.py`)
 - `caption_position`: `"auto"` adapts to layout; `"fixed_bottom"` forces y≈1420

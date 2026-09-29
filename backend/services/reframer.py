@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 # weights load once per process instead of once per job/SmartReframer instance).
 _yolo_lock = threading.Lock()
 _yolo_model = None
+# Ultralytics models are not thread-safe; clips call YOLO from executor threads.
+_yolo_infer_lock = threading.Lock()
 
 
 def _get_yolo():
@@ -52,9 +54,18 @@ class SmartReframer:
             )
         return self._face_detector
 
+    def close(self) -> None:
+        """Release the MediaPipe FaceDetection graph. Left open, each instance leaks ~15 MiB
+        and 7 OS threads; callers close it in a `finally` right after they're done using it,
+        on the same thread that used it."""
+        if self._face_detector is not None:
+            self._face_detector.close()
+            self._face_detector = None
+
     def _detect_persons_yolo(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
         model = self._load_yolo()
-        results = model(frame, verbose=False, classes=[0])  # class 0 = person
+        with _yolo_infer_lock:
+            results = model(frame, verbose=False, classes=[0])  # class 0 = person
         boxes = []
         for r in results:
             for box in r.boxes:
@@ -115,46 +126,49 @@ class SmartReframer:
 
     def _compute_sync(self, video_path: Path, src_w: int, src_h: int) -> list[CropKeyframe]:
         cap = cv2.VideoCapture(str(video_path))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        sample_interval = max(1, int(fps / self.sample_fps))
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            sample_interval = max(1, int(fps / self.sample_fps))
 
-        crop_w = int(src_h * 9 / 16)
-        default_center = src_w // 2
+            crop_w = int(src_h * 9 / 16)
+            default_center = src_w // 2
 
-        logger.info(f"Reframer: {total_frames} frames, sample every {sample_interval}, crop_w={crop_w}")
+            logger.info(f"Reframer: {total_frames} frames, sample every {sample_interval}, crop_w={crop_w}")
 
-        keyframes = []
-        frame_idx = 0
+            keyframes = []
+            frame_idx = 0
 
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
 
-            if frame_idx % sample_interval == 0:
-                time_sec = frame_idx / fps
+                if frame_idx % sample_interval == 0:
+                    time_sec = frame_idx / fps
 
-                boxes = self._detect_persons_yolo(frame)
-                if not boxes:
-                    boxes = self._detect_faces_mediapipe(frame)
+                    boxes = self._detect_persons_yolo(frame)
+                    if not boxes:
+                        boxes = self._detect_faces_mediapipe(frame)
 
-                x_center = self._dominant_x_center(boxes)
-                if x_center is None:
-                    x_center = default_center
+                    x_center = self._dominant_x_center(boxes)
+                    if x_center is None:
+                        x_center = default_center
 
-                keyframes.append(CropKeyframe(time=time_sec, x_center=x_center))
+                    keyframes.append(CropKeyframe(time=time_sec, x_center=x_center))
 
-            frame_idx += 1
+                frame_idx += 1
 
-        cap.release()
+            cap.release()
 
-        if not keyframes:
-            return [CropKeyframe(time=0, x_center=default_center)]
+            if not keyframes:
+                return [CropKeyframe(time=0, x_center=default_center)]
 
-        smoothed = self._smooth_keyframes(keyframes, src_w, crop_w)
-        logger.info(f"Reframer: {len(smoothed)} keyframes computed")
-        return smoothed
+            smoothed = self._smooth_keyframes(keyframes, src_w, crop_w)
+            logger.info(f"Reframer: {len(smoothed)} keyframes computed")
+            return smoothed
+        finally:
+            self.close()
 
     def detect_face_region(self, video_path: Path) -> tuple[int, int, int, int] | None:
         """Находит среднюю позицию лица на нескольких кадрах."""
@@ -166,42 +180,45 @@ class SmartReframer:
 
     def _detect_face_region_inner(self, video_path: Path) -> tuple[int, int, int, int] | None:
         cap = cv2.VideoCapture(str(video_path))
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        try:
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-        sample_frames = [int(total_frames * p) for p in [0.05, 0.2, 0.4, 0.6, 0.8]]
-        all_faces = []
+            sample_frames = [int(total_frames * p) for p in [0.05, 0.2, 0.4, 0.6, 0.8]]
+            all_faces = []
 
-        for frame_num in sample_frames:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
-            ret, frame = cap.read()
-            if not ret or frame is None:
-                continue
+            for frame_num in sample_frames:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    continue
 
-            self._load_face_detector(force_new=True)
-            faces = self._detect_faces_mediapipe(frame)
-            if not faces:
-                # Fallback: YOLO person detection — берём верхнюю часть bbox как "лицо"
-                persons = self._detect_persons_yolo(frame)
-                for px1, py1, px2, py2 in persons:
-                    head_h = (py2 - py1) // 3  # верхняя треть = голова
-                    faces.append((px1, py1, px2, py1 + head_h))
+                self._load_face_detector(force_new=True)
+                faces = self._detect_faces_mediapipe(frame)
+                if not faces:
+                    # Fallback: YOLO person detection — берём верхнюю часть bbox как "лицо"
+                    persons = self._detect_persons_yolo(frame)
+                    for px1, py1, px2, py2 in persons:
+                        head_h = (py2 - py1) // 3  # верхняя треть = голова
+                        faces.append((px1, py1, px2, py1 + head_h))
 
-            if faces:
-                all_faces.extend(faces)
+                if faces:
+                    all_faces.extend(faces)
 
-        cap.release()
+            cap.release()
 
-        if not all_faces:
-            logger.info("Face detection: лицо не найдено ни на одном кадре")
-            return None
+            if not all_faces:
+                logger.info("Face detection: лицо не найдено ни на одном кадре")
+                return None
 
-        avg_x1 = int(np.mean([f[0] for f in all_faces]))
-        avg_y1 = int(np.mean([f[1] for f in all_faces]))
-        avg_x2 = int(np.mean([f[2] for f in all_faces]))
-        avg_y2 = int(np.mean([f[3] for f in all_faces]))
+            avg_x1 = int(np.mean([f[0] for f in all_faces]))
+            avg_y1 = int(np.mean([f[1] for f in all_faces]))
+            avg_x2 = int(np.mean([f[2] for f in all_faces]))
+            avg_y2 = int(np.mean([f[3] for f in all_faces]))
 
-        logger.info(f"Face region: ({avg_x1},{avg_y1})-({avg_x2},{avg_y2})")
-        return (avg_x1, avg_y1, avg_x2, avg_y2)
+            logger.info(f"Face region: ({avg_x1},{avg_y1})-({avg_x2},{avg_y2})")
+            return (avg_x1, avg_y1, avg_x2, avg_y2)
+        finally:
+            self.close()
 
     def is_talking_head(self, video_path: Path) -> bool:
         """Определяет: talking head (лицо крупно) или скринкаст (лицо мелко в углу)."""
@@ -242,6 +259,8 @@ class SmartReframer:
         except Exception as e:
             logger.warning(f"is_talking_head error: {e}")
             return True  # fallback: assume talking head (safer — no crop)
+        finally:
+            self.close()
         return is_th
 
     def generate_crop_filter(
@@ -258,31 +277,26 @@ class SmartReframer:
             x = max(0, min(x, src_w - crop_w))
             return f"crop={crop_w}:{src_h}:{x}:0,scale=1080:1920"
 
-        # Build FFmpeg expression with linear interpolation between keyframes
-        parts = []
-        for i in range(len(keyframes) - 1):
-            kf1 = keyframes[i]
-            kf2 = keyframes[i + 1]
-            x1 = kf1.x_center - half
-            x2 = kf2.x_center - half
-            t1 = kf1.time
-            t2 = kf2.time
+        # Linear interpolation between keyframes
+        ts = [kf.time for kf in keyframes]
+        xs = [max(0, min(kf.x_center - half, src_w - crop_w)) for kf in keyframes]
 
-            x1 = max(0, min(x1, src_w - crop_w))
-            x2 = max(0, min(x2, src_w - crop_w))
+        def segment(i: int) -> str:
+            if ts[i + 1] - ts[i] < 0.001:
+                return str(xs[i])
+            return f"{xs[i]}+({xs[i + 1]}-{xs[i]})*(t-{ts[i]:.3f})/({ts[i + 1]:.3f}-{ts[i]:.3f})"
 
-            if t2 - t1 < 0.001:
-                lerp = str(x1)
-            else:
-                lerp = f"{x1}+({x2}-{x1})*(t-{t1:.3f})/({t2:.3f}-{t1:.3f})"
+        def pick(lo: int, hi: int) -> str:
+            # Segments lo..hi-1; segment i covers the half-open interval [ts[i], ts[i+1]).
+            if hi - lo == 1:
+                return segment(lo)
+            mid = (lo + hi) // 2
+            return f"if(lt(t\\,{ts[mid]:.3f})\\,{pick(lo, mid)}\\,{pick(mid, hi)})"
 
-            # Half-open interval [t1, t2): gte*lt instead of between(), so at a shared keyframe
-            # boundary exactly one segment is active (between() is inclusive on both ends and
-            # would double-count there, overshooting x once eval=frame makes this per-frame).
-            parts.append(f"gte(t\\,{t1:.3f})*lt(t\\,{t2:.3f})*({lerp})")
-
-        last_x = max(0, min(keyframes[-1].x_center - half, src_w - crop_w))
-        expr = "+".join(parts) + f"+gte(t\\,{keyframes[-1].time:.3f})*{last_x}"
+        # Balanced if() tree, not a flat sum of per-segment gte*lt terms: ffmpeg fails to configure
+        # crop once the flat sum passes ~95 segments (~32 s at 3 fps), which silently sent every
+        # longer clip to the centre-crop fallback. The tree stays O(log n) deep.
+        expr = f"if(lt(t\\,{ts[-1]:.3f})\\,{pick(0, len(ts) - 1)}\\,{xs[-1]})"
 
         # crop's x/y are evaluated per-frame by default (no eval option exists), so this expr
         # already tracks the subject. No surrounding quotes — the whole -vf value is passed as a

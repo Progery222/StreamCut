@@ -73,18 +73,20 @@ class PostGenerator:
         else:
             import httpx
 
-            from services.openai_http import openai_http_client
+            from services.openai_http import chat_client_credentials, openai_http_client
 
             # Mirror analyzer's client: a hung OpenAI socket must not pin a Celery slot for the
             # SDK default 600s. Bounded timeout + retries.
             timeout = httpx.Timeout(300.0, connect=30.0)
+            api_key, base_url = chat_client_credentials()
             self.client = AsyncOpenAI(
-                api_key=settings.openai_api_key,
+                api_key=api_key,
+                base_url=base_url,
                 timeout=timeout,
                 max_retries=3,
                 http_client=openai_http_client(timeout),
             )
-            logger.info("Генератор постов: OpenAI GPT-4o-mini")
+            logger.info(f"Генератор постов: OpenAI ({settings.analyzer_openai_model})")
 
     def _filter_speech(self, segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
         """Filters out non-speech and very short segments from the transcript."""
@@ -470,10 +472,24 @@ class PostGenerator:
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.3,
-            max_tokens=8000,
+            max_tokens=16000,
             response_format={"type": "json_object"},
         )
-        return response.choices[0].message.content
+        if not response.choices:
+            # OpenRouter can return HTTP 200 with an empty choices list on an upstream error.
+            logger.warning("OpenAI вернул пустой choices")
+            return ""
+        choice = response.choices[0]
+        content = choice.message.content
+        if not content:
+            # Reasoning models can return empty/None content when the reasoning budget runs
+            # out, or the provider can refuse. No prompt text logged here on purpose.
+            logger.warning(
+                f"Пустой content от OpenAI: finish_reason={choice.finish_reason!r} "
+                f"refusal={getattr(choice.message, 'refusal', None)!r}"
+            )
+            return ""
+        return content
 
     async def _call_ollama(self, system_prompt: str, user_prompt: str) -> str:
         response = await self.client.chat.completions.create(

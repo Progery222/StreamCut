@@ -473,7 +473,6 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
     downloader = VideoDownloader(settings.downloads_path)
     transcriber = AudioTranscriber(settings.whisper_model)
     analyzer = MomentAnalyzer()
-    subtitle_extractor = SubtitleExtractor()
     done_steps = []
     steps = SHORTS_STEPS
 
@@ -536,64 +535,45 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
         from services.storage import storage
 
         segments = None
-        # Try subtitle extraction first
-        if url:
-            update_job_state(
-                job_id,
-                "transcribing",
-                22,
-                "Попытка извлечь субтитры...",
-                steps=_build_steps("transcribe", "Извлечение субтитров...", done_steps, steps),
-            )
-            segments = await subtitle_extractor.extract(url, language if language != "auto" else "en")
-            if segments:
-                logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")
+        # Shorts always transcribe with Whisper instead of YouTube's auto-subtitles: those subs
+        # carry no per-word timings (captions drift by seconds once rendered), and language="auto"
+        # would silently fetch YouTube's machine-translated English track.
+        cached_data = None
+        if cache_file.exists():
+            cached_data = cache_file.read_text(encoding="utf-8")
+        elif storage.enabled:
+            raw = storage.download_bytes(cache_s3_key)
+            if raw:
+                cached_data = raw.decode("utf-8")
+
+        if cached_data:
+            try:
+                cached = json.loads(cached_data)
+                segments = [TranscriptSegment(**s) for s in cached]
+                logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
                 update_job_state(
                     job_id,
                     "transcribing",
                     44,
-                    f"Субтитры: {len(segments)} сегментов",
-                    steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
+                    f"Транскрипция из кэша: {len(segments)} сегментов",
+                    steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
                 )
+            except Exception as e:
+                logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
+                segments = None
 
-        # If subtitles failed, try cache then Whisper
         if segments is None:
-            cached_data = None
-            if cache_file.exists():
-                cached_data = cache_file.read_text(encoding="utf-8")
-            elif storage.enabled:
-                raw = storage.download_bytes(cache_s3_key)
-                if raw:
-                    cached_data = raw.decode("utf-8")
-
-            if cached_data:
-                try:
-                    cached = json.loads(cached_data)
-                    segments = [TranscriptSegment(**s) for s in cached]
-                    logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
-                    update_job_state(
-                        job_id,
-                        "transcribing",
-                        44,
-                        f"Транскрипция из кэша: {len(segments)} сегментов",
-                        steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
-                    )
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
-                    segments = None
-
-            if segments is None:
-                update_job_state(
-                    job_id,
-                    "transcribing",
-                    22,
-                    "Транскрипция аудио...",
-                    steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
-                )
-                logger.info(f"[{job_id}] Транскрипция...")
-                segments = await _transcribe_with_singleflight(
-                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
-                )
+            update_job_state(
+                job_id,
+                "transcribing",
+                22,
+                "Транскрипция аудио...",
+                steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
+            )
+            logger.info(f"[{job_id}] Транскрипция...")
+            segments = await _transcribe_with_singleflight(
+                job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+            )
 
         done_steps.append("transcribe")
         logger.info(f"[{job_id}] Транскрипция: {len(segments)} сегментов")
@@ -639,7 +619,9 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
                 "analyzing",
                 46,
                 "AI анализирует лучшие моменты...",
-                steps=_build_steps("analyze", "GPT-4o-mini думает...", done_steps, steps),
+                steps=_build_steps(
+                    "analyze", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} думает...", done_steps, steps
+                ),
             )
             logger.info(f"[{job_id}] Анализ моментов...")
 
@@ -871,7 +853,9 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
             "analyzing",
             55,
             "Генерация постов...",
-            steps=_build_steps("generate_posts", "GPT-4o-mini пишет...", done_steps, steps),
+            steps=_build_steps(
+                "generate_posts", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} пишет...", done_steps, steps
+            ),
         )
         logger.info(f"[{job_id}] Генерация постов...")
         post_footer = options.get("post_footer")
@@ -934,7 +918,6 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
     transcriber = AudioTranscriber(settings.whisper_model)
     analyzer = MomentAnalyzer()
     post_generator = PostGenerator()
-    subtitle_extractor = SubtitleExtractor()
     done_steps = []
     steps = BOTH_STEPS
 
@@ -943,7 +926,7 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
         provided_video_path = options.get("video_path")
         language = options.get("language", "auto")
 
-        # === ШАГ 1: Параллельное скачивание и извлечение субтитров ===
+        # === ШАГ 1: Скачивание (или использование готового файла) ===
         segments = None
         video_path = None
 
@@ -958,16 +941,6 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             )
             logger.info(f"[{job_id}] Используем готовый файл: {video_path}")
             done_steps.append("download")
-            segments = await subtitle_extractor.extract(url, language if language != "auto" else "en")
-            if segments:
-                logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")
-                update_job_state(
-                    job_id,
-                    "transcribing",
-                    44,
-                    f"Субтитры: {len(segments)} сегментов",
-                    steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
-                )
         else:
             # NB: НЕ стираем общую папку downloads/ здесь — конкурентный джоб удалил бы
             # недокачанный файл этого джоба. GC делает возрастной cleanup_files +
@@ -992,75 +965,58 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             )
             logger.info(f"[{job_id}] Скачивание: {url}")
 
-            async def _download():
-                return await downloader.download(
-                    url=url,
-                    job_id=job_id,
-                    max_duration=settings.max_video_duration,
-                    progress_callback=on_download_progress,
-                )
-
-            async def _extract_subs():
-                return await subtitle_extractor.extract(url, language if language != "auto" else "en")
-
-            video_path_tuple, segments = await asyncio.gather(_download(), _extract_subs())
-            video_path, video_title = video_path_tuple
+            video_path, video_title = await downloader.download(
+                url=url,
+                job_id=job_id,
+                max_duration=settings.max_video_duration,
+                progress_callback=on_download_progress,
+            )
             _write_video_title_to_state(job_id, video_title)
             done_steps.append("download")
-            if segments:
-                logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")
+
+        # === ШАГ 2: Транскрипция (кэш → Whisper) ===
+        cache_key = hashlib.md5(f"{url}:{language}".encode()).hexdigest()
+        cache_file = settings.cache_path / f"{cache_key}.json"
+        cache_s3_key = f"cache/{cache_key}.json"
+
+        from services.storage import storage
+
+        cached_data = None
+        if cache_file.exists():
+            cached_data = cache_file.read_text(encoding="utf-8")
+        elif storage.enabled:
+            raw = storage.download_bytes(cache_s3_key)
+            if raw:
+                cached_data = raw.decode("utf-8")
+
+        if cached_data:
+            try:
+                cached = json.loads(cached_data)
+                segments = [TranscriptSegment(**s) for s in cached]
+                logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
                 update_job_state(
                     job_id,
                     "transcribing",
                     44,
-                    f"Субтитры: {len(segments)} сегментов",
-                    steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
+                    f"Транскрипция из кэша: {len(segments)} сегментов",
+                    steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
                 )
+            except Exception as e:
+                logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
+                segments = None
 
-        # === ШАГ 2: Транскрипция (кэш → Whisper, если субтитры не удались) ===
         if segments is None:
-            cache_key = hashlib.md5(f"{url}:{language}".encode()).hexdigest()
-            cache_file = settings.cache_path / f"{cache_key}.json"
-            cache_s3_key = f"cache/{cache_key}.json"
-
-            from services.storage import storage
-
-            cached_data = None
-            if cache_file.exists():
-                cached_data = cache_file.read_text(encoding="utf-8")
-            elif storage.enabled:
-                raw = storage.download_bytes(cache_s3_key)
-                if raw:
-                    cached_data = raw.decode("utf-8")
-
-            if cached_data:
-                try:
-                    cached = json.loads(cached_data)
-                    segments = [TranscriptSegment(**s) for s in cached]
-                    logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
-                    update_job_state(
-                        job_id,
-                        "transcribing",
-                        44,
-                        f"Транскрипция из кэша: {len(segments)} сегментов",
-                        steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
-                    )
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
-                    segments = None
-
-            if segments is None:
-                update_job_state(
-                    job_id,
-                    "transcribing",
-                    22,
-                    "Транскрипция аудио...",
-                    steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
-                )
-                logger.info(f"[{job_id}] Транскрипция...")
-                segments = await _transcribe_with_singleflight(
-                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
-                )
+            update_job_state(
+                job_id,
+                "transcribing",
+                22,
+                "Транскрипция аудио...",
+                steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
+            )
+            logger.info(f"[{job_id}] Транскрипция...")
+            segments = await _transcribe_with_singleflight(
+                job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+            )
 
         done_steps.append("transcribe")
         logger.info(f"[{job_id}] Транскрипция: {len(segments)} сегментов")
@@ -1106,7 +1062,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                 "analyzing",
                 46,
                 "AI анализирует лучшие моменты...",
-                steps=_build_steps("analyze", "GPT-4o-mini думает...", done_steps, steps),
+                steps=_build_steps(
+                    "analyze", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} думает...", done_steps, steps
+                ),
             )
             logger.info(f"[{job_id}] Анализ моментов...")
 
@@ -1140,7 +1098,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                 "analyzing",
                 55,
                 "Генерация постов...",
-                steps=_build_steps("generate_posts", "GPT-4o-mini пишет...", done_steps, steps),
+                steps=_build_steps(
+                    "generate_posts", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} пишет...", done_steps, steps
+                ),
             )
             logger.info(f"[{job_id}] Генерация постов...")
             post_footer = options.get("post_footer")
@@ -1205,6 +1165,53 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
         raise
 
 
+async def _reframe_clip(
+    cutter: VideoCutter, reframe_mode: str, clip_path: Path, vertical_path: Path, job_id: str, i: int
+) -> None:
+    """Reframe one clip to 9:16.
+
+    blur = the whole frame scaled down over a blurred copy of itself as background.
+    track = full-screen 9:16 crop that follows the main person across the clip.
+    ai = blur when a face is found, track otherwise. Split-screen is gone: it put a centre
+    crop on top and a face crop on the bottom, and on single-camera footage both halves ended
+    up showing the same shot — an obvious duplicated frame.
+
+    A SmartReframer() is created here, per clip, instead of once per job: a job's clips render
+    concurrently and the MediaPipe detector held by a SmartReframer instance is not thread-safe.
+    """
+    reframer = SmartReframer()
+    clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
+    try:
+        if clip_h > clip_w:
+            await cutter.convert_to_vertical(clip_path, vertical_path)
+            return
+
+        layout = reframe_mode
+        if reframe_mode == "ai":
+            loop = asyncio.get_event_loop()
+            has_face = await loop.run_in_executor(None, reframer.is_talking_head, clip_path)
+            if not has_face:
+                async with gpu_slot(job_id):
+                    face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
+                has_face = face_box is not None
+            layout = "blur" if has_face else "track"
+
+        logger.info(f"[{job_id}] Clip {i + 1}: {layout}")
+
+        if layout == "blur":
+            await cutter.convert_to_vertical_fit(clip_path, vertical_path)
+        else:
+            async with gpu_slot(job_id):
+                keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
+            crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
+            await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
+    except Exception as reframe_err:
+        # AI reframe can fail on a single odd/edge-case clip (e.g. ffmpeg crop config).
+        # Degrade gracefully to a plain center 9:16 crop so one clip can't fail the job.
+        logger.warning(f"[{job_id}] Clip {i + 1}: AI reframe failed ({reframe_err}); falling back to center crop")
+        await cutter.convert_to_vertical(clip_path, vertical_path)
+
+
 async def _render_shorts(
     job_id: str,
     url: str,
@@ -1218,7 +1225,6 @@ async def _render_shorts(
     cutter = VideoCutter(settings.temp_path, settings.processed_path, gpu_holder=job_id)
     renderer = CaptionRenderer()
     reframe_mode = options.get("reframe_mode", "center")
-    reframer = SmartReframer() if reframe_mode == "ai" else None
 
     footage_layout = options.get("footage_layout", "none") or "none"
     footage_category = options.get("footage_category")
@@ -1294,37 +1300,9 @@ async def _render_shorts(
                 layout=footage_layout,
                 footage=footage_path,
             )
-        elif reframer:
+        elif reframe_mode in ("ai", "track", "blur"):
             await cutter.cut_clip(video_path, moment.start, moment.end, clip_path)
-            clip_w, clip_h = await cutter._get_video_dimensions(clip_path)
-            try:
-                if clip_h < clip_w:
-                    loop = asyncio.get_event_loop()
-                    is_th = await loop.run_in_executor(None, reframer.is_talking_head, clip_path)
-                    if is_th:
-                        logger.info(f"[{job_id}] Clip {i + 1}: talking head")
-                        await cutter.convert_to_vertical_fit(clip_path, vertical_path)
-                    else:
-                        async with gpu_slot(job_id):
-                            face_box = await loop.run_in_executor(None, reframer.detect_face_region, clip_path)
-                        if face_box:
-                            logger.info(f"[{job_id}] Clip {i + 1}: split-screen")
-                            await cutter.convert_to_vertical_split(clip_path, vertical_path, face_box, clip_w, clip_h)
-                        else:
-                            logger.info(f"[{job_id}] Clip {i + 1}: smart crop")
-                            async with gpu_slot(job_id):
-                                keyframes = await reframer.compute_crop_trajectory(clip_path, clip_w, clip_h)
-                            crop_filter = reframer.generate_crop_filter(keyframes, clip_w, clip_h)
-                            await cutter.convert_to_vertical_smart(clip_path, vertical_path, crop_filter)
-                else:
-                    await cutter.convert_to_vertical(clip_path, vertical_path)
-            except Exception as reframe_err:
-                # AI reframe can fail on a single odd/edge-case clip (e.g. ffmpeg crop config).
-                # Degrade gracefully to a plain center 9:16 crop so one clip can't fail the job.
-                logger.warning(
-                    f"[{job_id}] Clip {i + 1}: AI reframe failed ({reframe_err}); falling back to center crop"
-                )
-                await cutter.convert_to_vertical(clip_path, vertical_path)
+            await _reframe_clip(cutter, reframe_mode, clip_path, vertical_path, job_id, i)
         else:
             # Default center path: cut + 9:16 in a single encode (no intermediate clip file).
             await cutter.cut_and_convert_to_vertical(video_path, moment.start, moment.end, vertical_path)

@@ -260,10 +260,9 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
                     │  a) VideoCutter.cut_clip() — FFmpeg    │
                     │  b) Рефрейминг в 9:16:                 │
                     │     • center: crop по центру            │
-                    │     • ai: SmartReframer               │
-                    │       - talking head? → blur bg        │
-                    │       - face detected? → split-screen  │
-                    │       - else → smart YOLO crop track  │
+                    │     • blur: размытый фон, весь кадр    │
+                    │     • track: полноэкранный YOLO-кроп   │
+                    │     • ai: face found → blur, else track│
                     │  c) CaptionRenderer.render_captions()  │
                     │     • ASS субтитры (6 стилей)          │
                     │     • Hook текст первые 3 сек          │
@@ -320,7 +319,7 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 
 Определяет «лучшие моменты» для шортсов через LLM.
 
-**Провайдеры** (`ANALYZER_PROVIDER`): `openai` (GPT-4o-mini), `gemini` (gemini-2.5-flash), `ollama` (любая локальная LLM).
+**Провайдеры** (`ANALYZER_PROVIDER`): `openai` (модель `ANALYZER_OPENAI_MODEL`, по умолчанию GPT-4o-mini; опционально через `LLM_BASE_URL`/`LLM_API_KEY`, например OpenRouter), `gemini` (gemini-2.5-flash), `ollama` (любая локальная LLM).
 
 **Алгоритм фильтрации транскрипта:**
 1. Удаление сегментов с `no_speech_prob > 0.5`
@@ -329,7 +328,7 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 4. Детекция музыкальных блоков (кластеры коротких сегментов)
 5. Детекция текстов песен
 
-**Chunking для Ollama:** длинные транскрипты разбиваются на чанки по 15 мин, каждый анализируется отдельно. Fallback на OpenAI GPT-4o-mini если Ollama вернул не-JSON.
+**Chunking для Ollama:** длинные транскрипты разбиваются на чанки по 15 мин, каждый анализируется отдельно. Fallback на OpenAI (`ANALYZER_OPENAI_MODEL`) если Ollama вернул не-JSON.
 
 **Постобработка результата LLM:**
 - `snap_to_speech` — привязка границ к реальным сегментам речи
@@ -346,18 +345,19 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 | `cut_clip()` | Вырезает клип: libx264, crf=23, fast preset |
 | `convert_to_vertical()` | Центральный кроп 9:16 → scale 1080×1920 |
 | `convert_to_vertical_fit()` | Talking head: размытый фон (gblur=30) + видео поверх |
-| `convert_to_vertical_split()` | Split-screen: контент (60%) + лицо снизу (40%) |
 | `convert_to_vertical_smart()` | Умный кроп с плавным следованием за субъектом |
 
 ### `services/reframer.py` — SmartReframer
 
 Умный рефрейминг горизонтальных видео в вертикальные (YOLOv8n + MediaPipe).
 
-**Логика выбора (при `reframe_mode=ai`):**
-1. Видео уже вертикальное → просто scale
-2. `is_talking_head()` — лицо занимает >3% площади кадра → blur-bg режим
-3. `detect_face_region()` — найдено лицо → **split-screen** (контент + лицо)
-4. Иначе → `compute_crop_trajectory()` → плавное следование через EMA (α=0.15)
+**Режимы (`reframe_mode`):**
+- `center` — центральный кроп 9:16 без анализа кадра
+- `blur` — весь кадр поверх размытой копии фона (без кропа)
+- `track` — полноэкранный кроп 9:16, плавно следующий за объектом (`compute_crop_trajectory()`, EMA α=0.15)
+- `ai` — автовыбор на каждый клип: вертикальное видео → просто scale; найдено лицо
+  (`is_talking_head()` или `detect_face_region()`) → как `blur`; иначе → как `track`.
+  Split-screen убран: он показывал один и тот же план дважды.
 
 ### `services/caption_renderer.py` — CaptionRenderer
 
@@ -556,6 +556,9 @@ GROQ_API_KEY=                   # Если TRANSCRIPTION_PROVIDER=groq
 
 # === AI АНАЛИЗ ===
 ANALYZER_PROVIDER=openai        # openai, gemini, или ollama
+ANALYZER_OPENAI_MODEL=gpt-4o-mini  # id модели; для OpenRouter — vendor/model, напр. openai/gpt-6-luna
+LLM_BASE_URL=                   # OpenAI-совместимый эндпоинт (напр. OpenRouter); пусто = обычный OpenAI
+LLM_API_KEY=                    # Ключ для LLM_BASE_URL; обязателен, если LLM_BASE_URL задан
 GEMINI_API_KEY=                 # Если ANALYZER_PROVIDER=gemini
 OLLAMA_BASE_URL=http://localhost:11434/v1
 OLLAMA_MODEL=gemma4
