@@ -142,12 +142,13 @@ class MomentAnalyzer:
         else:
             import httpx
 
-            from services.openai_http import openai_http_client
+            from services.openai_http import chat_client_credentials, openai_http_client
 
             timeout = httpx.Timeout(300.0, connect=30.0)
+            api_key, base_url = chat_client_credentials()
             self.client = AsyncOpenAI(
-                api_key=settings.llm_api_key or settings.openai_api_key,
-                base_url=settings.llm_base_url or None,
+                api_key=api_key,
+                base_url=base_url,
                 timeout=timeout,
                 max_retries=3,
                 http_client=openai_http_client(timeout),
@@ -284,8 +285,21 @@ class MomentAnalyzer:
             max_tokens=16000,
             response_format={"type": "json_object"},
         )
-        # Reasoning models can return None content when the reasoning budget runs out.
-        return response.choices[0].message.content or ""
+        if not response.choices:
+            # OpenRouter can return HTTP 200 with an empty choices list on an upstream error.
+            logger.warning("OpenAI вернул пустой choices")
+            return ""
+        choice = response.choices[0]
+        content = choice.message.content
+        if not content:
+            # Reasoning models can return empty/None content when the reasoning budget runs
+            # out, or the provider can refuse. No prompt text logged here on purpose.
+            logger.warning(
+                f"Пустой content от OpenAI: finish_reason={choice.finish_reason!r} "
+                f"refusal={getattr(choice.message, 'refusal', None)!r}"
+            )
+            return ""
+        return content
 
     async def _call_ollama(self, user_prompt: str) -> str:
         response = await self.client.chat.completions.create(
@@ -378,7 +392,13 @@ class MomentAnalyzer:
                 transcript,
                 detected_lang,
             )
-            return await _call_provider(user_prompt)
+            raw = await _call_provider(user_prompt)
+            try:
+                self._parse_json_response(raw)
+            except (ValueError, json.JSONDecodeError):
+                logger.warning("Одиночный запрос: не-JSON/пустой ответ, retry...")
+                raw = await _call_provider(user_prompt)
+            return raw
 
         all_moments = []
         failed_chunks = 0
@@ -521,6 +541,10 @@ class MomentAnalyzer:
         logger.info(f"AI вернул {len(moments_data)} моментов, total_duration={total_duration:.1f}s")
 
         for m in moments_data:
+            if not isinstance(m, dict):
+                logger.warning(f"Момент не является объектом, пропущен: {m}")
+                continue
+
             try:
                 start = float(m.get("start", 0))
                 end = float(m.get("end", 0))
@@ -571,7 +595,7 @@ class MomentAnalyzer:
                 continue
 
             try:
-                score = int(m.get("score", 5))
+                score = int(float(m.get("score", 5)))
             except (ValueError, TypeError):
                 logger.warning(f"Момент с некорректным score пропущен: {m}")
                 continue
