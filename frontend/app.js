@@ -410,7 +410,7 @@ function showBatchResults(jobs) {
   const allShorts = [];
   const errors = [];
   jobs.forEach(job => {
-    if (job.shorts) allShorts.push(...job.shorts);
+    if (job.shorts) allShorts.push(...job.shorts.map(s => ({ ...s, job_id: job.job_id })));
     if (job.status === "error") errors.push(job.error || "Ошибка");
   });
 
@@ -440,8 +440,11 @@ function showBatchResults(jobs) {
           <span>${dur}</span>
           <span>${size}</span>
         </div>
-        <a href="${videoUrl}" class="short-download" download>Скачать MP4</a>
+        <button type="button" class="short-download">Скачать (MP4 + описание)</button>
       </div>`;
+    card.querySelector(".short-download").addEventListener("click", (event) => {
+      downloadShortZip(event.currentTarget, short.job_id, short.index, short.filename);
+    });
     grid.appendChild(card);
   });
 
@@ -699,8 +702,13 @@ function showResults(data) {
             <span>${dur}</span>
             <span>${size}</span>
           </div>
-          <a href="${videoUrl}" class="short-download" download>Скачать MP4</a>
+          <button type="button" class="short-download">Скачать (MP4 + описание)</button>
         </div>`;
+      card.querySelector(".short-download").addEventListener("click", (event) => {
+        // Captured from the rendered `data`, not the global currentJobId at click time —
+        // that global can move on to a different job between render and click.
+        downloadShortZip(event.currentTarget, data.job_id, short.index, short.filename);
+      });
       grid.appendChild(card);
     });
   }
@@ -1209,6 +1217,30 @@ async function downloadZip(jobId) {
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) { alert(e.message); }
+}
+
+async function downloadShortZip(button, jobId, index, filename) {
+  if (button) button.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE}/jobs/${jobId}/shorts/${index}/zip`, { headers: authHeaders() });
+    if (!res.ok) {
+      let message = "Ошибка скачивания";
+      try {
+        const body = await res.json();
+        if (body && body.detail) message = body.detail;
+      } catch (_) { /* not JSON — keep the generic message */ }
+      throw new Error(message);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const stem = (filename || "short").replace(/\.[^./]+$/, "") || "short";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${stem}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e) { alert(e.message); }
+  finally { if (button) button.disabled = false; }
 }
 
 // === Utils ===
