@@ -222,3 +222,20 @@ def test_fractional_score_string_is_coerced(monkeypatch):
 
     assert len(moments) == 1
     assert moments[0].score == 7
+
+
+def test_null_score_falls_back_to_default(monkeypatch):
+    monkeypatch.setattr(settings, "analyzer_provider", "openai", raising=False)
+    analyzer = MomentAnalyzer()
+
+    async def fake_analyze_chunked(*_args, **_kwargs):
+        return json.dumps({"moments": [{"start": 0, "end": 50, "title": "good", "description": "", "score": None}]})
+
+    monkeypatch.setattr(analyzer, "_analyze_chunked", fake_analyze_chunked)
+
+    segments = [TranscriptSegment(start=0, end=100, text="word " * 40, no_speech_prob=0.0)]
+
+    moments = asyncio.run(analyzer.analyze(segments=segments, max_moments=5, min_duration=15, max_duration=90))
+
+    assert len(moments) == 1
+    assert moments[0].score == 5

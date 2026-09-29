@@ -595,7 +595,7 @@ class MomentAnalyzer:
                 continue
 
             try:
-                score = int(float(m.get("score", 5)))
+                score = int(float(m.get("score") or 5))
             except (ValueError, TypeError):
                 logger.warning(f"Момент с некорректным score пропущен: {m}")
                 continue
