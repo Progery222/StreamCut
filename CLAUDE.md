@@ -2,7 +2,7 @@
 
 ## Стек
 - Python 3.11, FastAPI, Celery, Redis
-- AI: faster-whisper (транскрипция), OpenAI GPT-4o-mini (анализ)
+- AI: faster-whisper (транскрипция), OpenAI-совместимая LLM для анализа — модель задаётся `ANALYZER_OPENAI_MODEL` (+ `LLM_BASE_URL`/`LLM_API_KEY`, например OpenRouter)
 - Видео: yt-dlp, FFmpeg
 - Frontend: HTML/CSS/JS (без фреймворков)
 - Деплой: Docker Compose + Nginx

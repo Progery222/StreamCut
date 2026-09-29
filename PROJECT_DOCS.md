@@ -556,6 +556,9 @@ GROQ_API_KEY=                   # Если TRANSCRIPTION_PROVIDER=groq
 
 # === AI АНАЛИЗ ===
 ANALYZER_PROVIDER=openai        # openai, gemini, или ollama
+ANALYZER_OPENAI_MODEL=gpt-4o-mini  # id модели; для OpenRouter — vendor/model, напр. openai/gpt-6-luna
+LLM_BASE_URL=                   # OpenAI-совместимый эндпоинт (напр. OpenRouter); пусто = обычный OpenAI
+LLM_API_KEY=                    # Ключ для LLM_BASE_URL; обязателен, если LLM_BASE_URL задан
 GEMINI_API_KEY=                 # Если ANALYZER_PROVIDER=gemini
 OLLAMA_BASE_URL=http://localhost:11434/v1
 OLLAMA_MODEL=gemma4

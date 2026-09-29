@@ -5,7 +5,7 @@
 ## Stack & Architecture
 
 - **Backend**: Python 3.11, FastAPI, Celery (Redis broker), Pydantic Settings
-- **AI / ML**: faster-whisper (transcription), OpenAI GPT-4o-mini (analysis), YOLOv8 (reframing), MediaPipe
+- **AI / ML**: faster-whisper (transcription), an OpenAI-compatible LLM configured by `ANALYZER_OPENAI_MODEL` (+ `LLM_BASE_URL`/`LLM_API_KEY`, e.g. OpenRouter) for analysis, YOLOv8 (reframing), MediaPipe
 - **Video**: yt-dlp, FFmpeg, OpenCV
 - **Frontend**: Vanilla HTML/CSS/JS (no framework), served by nginx
 - **Deploy**: Docker Compose (redis, backend, worker, nginx)

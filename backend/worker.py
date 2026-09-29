@@ -538,43 +538,42 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
         # Shorts always transcribe with Whisper instead of YouTube's auto-subtitles: those subs
         # carry no per-word timings (captions drift by seconds once rendered), and language="auto"
         # would silently fetch YouTube's machine-translated English track.
-        if segments is None:
-            cached_data = None
-            if cache_file.exists():
-                cached_data = cache_file.read_text(encoding="utf-8")
-            elif storage.enabled:
-                raw = storage.download_bytes(cache_s3_key)
-                if raw:
-                    cached_data = raw.decode("utf-8")
+        cached_data = None
+        if cache_file.exists():
+            cached_data = cache_file.read_text(encoding="utf-8")
+        elif storage.enabled:
+            raw = storage.download_bytes(cache_s3_key)
+            if raw:
+                cached_data = raw.decode("utf-8")
 
-            if cached_data:
-                try:
-                    cached = json.loads(cached_data)
-                    segments = [TranscriptSegment(**s) for s in cached]
-                    logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
-                    update_job_state(
-                        job_id,
-                        "transcribing",
-                        44,
-                        f"Транскрипция из кэша: {len(segments)} сегментов",
-                        steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
-                    )
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
-                    segments = None
-
-            if segments is None:
+        if cached_data:
+            try:
+                cached = json.loads(cached_data)
+                segments = [TranscriptSegment(**s) for s in cached]
+                logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
                 update_job_state(
                     job_id,
                     "transcribing",
-                    22,
-                    "Транскрипция аудио...",
-                    steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
+                    44,
+                    f"Транскрипция из кэша: {len(segments)} сегментов",
+                    steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
                 )
-                logger.info(f"[{job_id}] Транскрипция...")
-                segments = await _transcribe_with_singleflight(
-                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
-                )
+            except Exception as e:
+                logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
+                segments = None
+
+        if segments is None:
+            update_job_state(
+                job_id,
+                "transcribing",
+                22,
+                "Транскрипция аудио...",
+                steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
+            )
+            logger.info(f"[{job_id}] Транскрипция...")
+            segments = await _transcribe_with_singleflight(
+                job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+            )
 
         done_steps.append("transcribe")
         logger.info(f"[{job_id}] Транскрипция: {len(segments)} сегментов")
@@ -966,62 +965,58 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             )
             logger.info(f"[{job_id}] Скачивание: {url}")
 
-            async def _download():
-                return await downloader.download(
-                    url=url,
-                    job_id=job_id,
-                    max_duration=settings.max_video_duration,
-                    progress_callback=on_download_progress,
-                )
-
-            video_path, video_title = await _download()
+            video_path, video_title = await downloader.download(
+                url=url,
+                job_id=job_id,
+                max_duration=settings.max_video_duration,
+                progress_callback=on_download_progress,
+            )
             _write_video_title_to_state(job_id, video_title)
             done_steps.append("download")
 
         # === ШАГ 2: Транскрипция (кэш → Whisper) ===
-        if segments is None:
-            cache_key = hashlib.md5(f"{url}:{language}".encode()).hexdigest()
-            cache_file = settings.cache_path / f"{cache_key}.json"
-            cache_s3_key = f"cache/{cache_key}.json"
+        cache_key = hashlib.md5(f"{url}:{language}".encode()).hexdigest()
+        cache_file = settings.cache_path / f"{cache_key}.json"
+        cache_s3_key = f"cache/{cache_key}.json"
 
-            from services.storage import storage
+        from services.storage import storage
 
-            cached_data = None
-            if cache_file.exists():
-                cached_data = cache_file.read_text(encoding="utf-8")
-            elif storage.enabled:
-                raw = storage.download_bytes(cache_s3_key)
-                if raw:
-                    cached_data = raw.decode("utf-8")
+        cached_data = None
+        if cache_file.exists():
+            cached_data = cache_file.read_text(encoding="utf-8")
+        elif storage.enabled:
+            raw = storage.download_bytes(cache_s3_key)
+            if raw:
+                cached_data = raw.decode("utf-8")
 
-            if cached_data:
-                try:
-                    cached = json.loads(cached_data)
-                    segments = [TranscriptSegment(**s) for s in cached]
-                    logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
-                    update_job_state(
-                        job_id,
-                        "transcribing",
-                        44,
-                        f"Транскрипция из кэша: {len(segments)} сегментов",
-                        steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
-                    )
-                except Exception as e:
-                    logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
-                    segments = None
-
-            if segments is None:
+        if cached_data:
+            try:
+                cached = json.loads(cached_data)
+                segments = [TranscriptSegment(**s) for s in cached]
+                logger.info(f"[{job_id}] Транскрипция из кэша: {len(segments)} сегментов")
                 update_job_state(
                     job_id,
                     "transcribing",
-                    22,
-                    "Транскрипция аудио...",
-                    steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
+                    44,
+                    f"Транскрипция из кэша: {len(segments)} сегментов",
+                    steps=_build_steps("transcribe", "Из кэша ✓", done_steps, steps),
                 )
-                logger.info(f"[{job_id}] Транскрипция...")
-                segments = await _transcribe_with_singleflight(
-                    job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
-                )
+            except Exception as e:
+                logger.warning(f"[{job_id}] Ошибка чтения кэша: {e}")
+                segments = None
+
+        if segments is None:
+            update_job_state(
+                job_id,
+                "transcribing",
+                22,
+                "Транскрипция аудио...",
+                steps=_build_steps("transcribe", "Whisper обрабатывает...", done_steps, steps),
+            )
+            logger.info(f"[{job_id}] Транскрипция...")
+            segments = await _transcribe_with_singleflight(
+                job_id, language, video_path, transcriber, cache_key, cache_file, cache_s3_key
+            )
 
         done_steps.append("transcribe")
         logger.info(f"[{job_id}] Транскрипция: {len(segments)} сегментов")
