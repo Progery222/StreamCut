@@ -261,31 +261,26 @@ class SmartReframer:
             x = max(0, min(x, src_w - crop_w))
             return f"crop={crop_w}:{src_h}:{x}:0,scale=1080:1920"
 
-        # Build FFmpeg expression with linear interpolation between keyframes
-        parts = []
-        for i in range(len(keyframes) - 1):
-            kf1 = keyframes[i]
-            kf2 = keyframes[i + 1]
-            x1 = kf1.x_center - half
-            x2 = kf2.x_center - half
-            t1 = kf1.time
-            t2 = kf2.time
+        # Linear interpolation between keyframes
+        ts = [kf.time for kf in keyframes]
+        xs = [max(0, min(kf.x_center - half, src_w - crop_w)) for kf in keyframes]
 
-            x1 = max(0, min(x1, src_w - crop_w))
-            x2 = max(0, min(x2, src_w - crop_w))
+        def segment(i: int) -> str:
+            if ts[i + 1] - ts[i] < 0.001:
+                return str(xs[i])
+            return f"{xs[i]}+({xs[i + 1]}-{xs[i]})*(t-{ts[i]:.3f})/({ts[i + 1]:.3f}-{ts[i]:.3f})"
 
-            if t2 - t1 < 0.001:
-                lerp = str(x1)
-            else:
-                lerp = f"{x1}+({x2}-{x1})*(t-{t1:.3f})/({t2:.3f}-{t1:.3f})"
+        def pick(lo: int, hi: int) -> str:
+            # Segments lo..hi-1; segment i covers the half-open interval [ts[i], ts[i+1]).
+            if hi - lo == 1:
+                return segment(lo)
+            mid = (lo + hi) // 2
+            return f"if(lt(t\\,{ts[mid]:.3f})\\,{pick(lo, mid)}\\,{pick(mid, hi)})"
 
-            # Half-open interval [t1, t2): gte*lt instead of between(), so at a shared keyframe
-            # boundary exactly one segment is active (between() is inclusive on both ends and
-            # would double-count there, overshooting x once eval=frame makes this per-frame).
-            parts.append(f"gte(t\\,{t1:.3f})*lt(t\\,{t2:.3f})*({lerp})")
-
-        last_x = max(0, min(keyframes[-1].x_center - half, src_w - crop_w))
-        expr = "+".join(parts) + f"+gte(t\\,{keyframes[-1].time:.3f})*{last_x}"
+        # Balanced if() tree, not a flat sum of per-segment gte*lt terms: ffmpeg fails to configure
+        # crop once the flat sum passes ~95 segments (~32 s at 3 fps), which silently sent every
+        # longer clip to the centre-crop fallback. The tree stays O(log n) deep.
+        expr = f"if(lt(t\\,{ts[-1]:.3f})\\,{pick(0, len(ts) - 1)}\\,{xs[-1]})"
 
         # crop's x/y are evaluated per-frame by default (no eval option exists), so this expr
         # already tracks the subject. No surrounding quotes — the whole -vf value is passed as a
