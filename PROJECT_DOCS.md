@@ -319,7 +319,7 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 
 Определяет «лучшие моменты» для шортсов через LLM.
 
-**Провайдеры** (`ANALYZER_PROVIDER`): `openai` (GPT-4o-mini), `gemini` (gemini-2.5-flash), `ollama` (любая локальная LLM).
+**Провайдеры** (`ANALYZER_PROVIDER`): `openai` (модель `ANALYZER_OPENAI_MODEL`, по умолчанию GPT-4o-mini; опционально через `LLM_BASE_URL`/`LLM_API_KEY`, например OpenRouter), `gemini` (gemini-2.5-flash), `ollama` (любая локальная LLM).
 
 **Алгоритм фильтрации транскрипта:**
 1. Удаление сегментов с `no_speech_prob > 0.5`
@@ -328,7 +328,7 @@ POST /jobs  →  FastAPI  →  celery_app.send_task("process_video")
 4. Детекция музыкальных блоков (кластеры коротких сегментов)
 5. Детекция текстов песен
 
-**Chunking для Ollama:** длинные транскрипты разбиваются на чанки по 15 мин, каждый анализируется отдельно. Fallback на OpenAI GPT-4o-mini если Ollama вернул не-JSON.
+**Chunking для Ollama:** длинные транскрипты разбиваются на чанки по 15 мин, каждый анализируется отдельно. Fallback на OpenAI (`ANALYZER_OPENAI_MODEL`) если Ollama вернул не-JSON.
 
 **Постобработка результата LLM:**
 - `snap_to_speech` — привязка границ к реальным сегментам речи

@@ -91,6 +91,10 @@ class Settings(BaseSettings):
     analyzer_provider: str = "openai"  # openai, gemini or ollama
     analyzer_api_concurrency: int = 4  # max concurrent LLM calls per job (post_generator fan-out)
     analyzer_openai_model: str = "gpt-4o-mini"
+    # OpenAI-compatible chat endpoint for the analyzer/post generator (e.g. OpenRouter).
+    # Empty = OpenAI via OPENAI_API_KEY/OPENAI_BASE_URL, same as before. Whisper clients never use these.
+    llm_base_url: str = ""
+    llm_api_key: str = ""
     analyzer_gemini_model: str = "gemini-2.0-flash"
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = "gemma4"

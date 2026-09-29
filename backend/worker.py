@@ -620,7 +620,9 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
                 "analyzing",
                 46,
                 "AI анализирует лучшие моменты...",
-                steps=_build_steps("analyze", "GPT-4o-mini думает...", done_steps, steps),
+                steps=_build_steps(
+                    "analyze", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} думает...", done_steps, steps
+                ),
             )
             logger.info(f"[{job_id}] Анализ моментов...")
 
@@ -852,7 +854,9 @@ async def _pipeline_posts(job_id: str, url: str, options: dict):
             "analyzing",
             55,
             "Генерация постов...",
-            steps=_build_steps("generate_posts", "GPT-4o-mini пишет...", done_steps, steps),
+            steps=_build_steps(
+                "generate_posts", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} пишет...", done_steps, steps
+            ),
         )
         logger.info(f"[{job_id}] Генерация постов...")
         post_footer = options.get("post_footer")
@@ -1063,7 +1067,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                 "analyzing",
                 46,
                 "AI анализирует лучшие моменты...",
-                steps=_build_steps("analyze", "GPT-4o-mini думает...", done_steps, steps),
+                steps=_build_steps(
+                    "analyze", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} думает...", done_steps, steps
+                ),
             )
             logger.info(f"[{job_id}] Анализ моментов...")
 
@@ -1097,7 +1103,9 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                 "analyzing",
                 55,
                 "Генерация постов...",
-                steps=_build_steps("generate_posts", "GPT-4o-mini пишет...", done_steps, steps),
+                steps=_build_steps(
+                    "generate_posts", f"{settings.analyzer_openai_model.rsplit('/', 1)[-1]} пишет...", done_steps, steps
+                ),
             )
             logger.info(f"[{job_id}] Генерация постов...")
             post_footer = options.get("post_footer")

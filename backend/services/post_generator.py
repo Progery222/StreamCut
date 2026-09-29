@@ -79,12 +79,13 @@ class PostGenerator:
             # SDK default 600s. Bounded timeout + retries.
             timeout = httpx.Timeout(300.0, connect=30.0)
             self.client = AsyncOpenAI(
-                api_key=settings.openai_api_key,
+                api_key=settings.llm_api_key or settings.openai_api_key,
+                base_url=settings.llm_base_url or None,
                 timeout=timeout,
                 max_retries=3,
                 http_client=openai_http_client(timeout),
             )
-            logger.info("Генератор постов: OpenAI GPT-4o-mini")
+            logger.info(f"Генератор постов: OpenAI ({settings.analyzer_openai_model})")
 
     def _filter_speech(self, segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
         """Filters out non-speech and very short segments from the transcript."""
@@ -470,10 +471,11 @@ class PostGenerator:
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.3,
-            max_tokens=8000,
+            max_tokens=16000,
             response_format={"type": "json_object"},
         )
-        return response.choices[0].message.content
+        # Reasoning models can return None content when the reasoning budget runs out.
+        return response.choices[0].message.content or ""
 
     async def _call_ollama(self, system_prompt: str, user_prompt: str) -> str:
         response = await self.client.chat.completions.create(
