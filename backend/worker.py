@@ -473,7 +473,6 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
     downloader = VideoDownloader(settings.downloads_path)
     transcriber = AudioTranscriber(settings.whisper_model)
     analyzer = MomentAnalyzer()
-    subtitle_extractor = SubtitleExtractor()
     done_steps = []
     steps = SHORTS_STEPS
 
@@ -536,27 +535,9 @@ async def _pipeline_shorts(job_id: str, url: str, options: dict):
         from services.storage import storage
 
         segments = None
-        # Try subtitle extraction first
-        if url:
-            update_job_state(
-                job_id,
-                "transcribing",
-                22,
-                "Попытка извлечь субтитры...",
-                steps=_build_steps("transcribe", "Извлечение субтитров...", done_steps, steps),
-            )
-            segments = await subtitle_extractor.extract(url, language if language != "auto" else "en")
-            if segments:
-                logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")
-                update_job_state(
-                    job_id,
-                    "transcribing",
-                    44,
-                    f"Субтитры: {len(segments)} сегментов",
-                    steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
-                )
-
-        # If subtitles failed, try cache then Whisper
+        # Shorts always transcribe with Whisper instead of YouTube's auto-subtitles: those subs
+        # carry no per-word timings (captions drift by seconds once rendered), and language="auto"
+        # would silently fetch YouTube's machine-translated English track.
         if segments is None:
             cached_data = None
             if cache_file.exists():
@@ -934,7 +915,6 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
     transcriber = AudioTranscriber(settings.whisper_model)
     analyzer = MomentAnalyzer()
     post_generator = PostGenerator()
-    subtitle_extractor = SubtitleExtractor()
     done_steps = []
     steps = BOTH_STEPS
 
@@ -943,7 +923,7 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
         provided_video_path = options.get("video_path")
         language = options.get("language", "auto")
 
-        # === ШАГ 1: Параллельное скачивание и извлечение субтитров ===
+        # === ШАГ 1: Скачивание (или использование готового файла) ===
         segments = None
         video_path = None
 
@@ -958,16 +938,6 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
             )
             logger.info(f"[{job_id}] Используем готовый файл: {video_path}")
             done_steps.append("download")
-            segments = await subtitle_extractor.extract(url, language if language != "auto" else "en")
-            if segments:
-                logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")
-                update_job_state(
-                    job_id,
-                    "transcribing",
-                    44,
-                    f"Субтитры: {len(segments)} сегментов",
-                    steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
-                )
         else:
             # NB: НЕ стираем общую папку downloads/ здесь — конкурентный джоб удалил бы
             # недокачанный файл этого джоба. GC делает возрастной cleanup_files +
@@ -1000,24 +970,11 @@ async def _pipeline_both(job_id: str, url: str, options: dict):
                     progress_callback=on_download_progress,
                 )
 
-            async def _extract_subs():
-                return await subtitle_extractor.extract(url, language if language != "auto" else "en")
-
-            video_path_tuple, segments = await asyncio.gather(_download(), _extract_subs())
-            video_path, video_title = video_path_tuple
+            video_path, video_title = await _download()
             _write_video_title_to_state(job_id, video_title)
             done_steps.append("download")
-            if segments:
-                logger.info(f"[{job_id}] Субтитры извлечены: {len(segments)} сегментов")
-                update_job_state(
-                    job_id,
-                    "transcribing",
-                    44,
-                    f"Субтитры: {len(segments)} сегментов",
-                    steps=_build_steps("transcribe", f"{len(segments)} сегментов", done_steps, steps),
-                )
 
-        # === ШАГ 2: Транскрипция (кэш → Whisper, если субтитры не удались) ===
+        # === ШАГ 2: Транскрипция (кэш → Whisper) ===
         if segments is None:
             cache_key = hashlib.md5(f"{url}:{language}".encode()).hexdigest()
             cache_file = settings.cache_path / f"{cache_key}.json"
