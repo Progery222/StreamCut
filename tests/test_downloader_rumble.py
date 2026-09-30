@@ -114,9 +114,9 @@ def test_run_with_rumble_retry_solves_then_succeeds(monkeypatch, tmp_path):
 
     out = _run_with_rumble_retry(RUMBLE_URL, {"quiet": True}, lambda ydl: ydl.extract_info(RUMBLE_URL, download=False))
     assert out["title"] == "THEY LIE"
-    assert len(seen) == 2  # initial attempt 403s, retry with cookies succeeds
-    assert seen[1]["cookiefile"] == str(cf)
-    assert seen[1]["http_headers"]["User-Agent"] == "UA-FS"
+    assert len(seen) == 4  # chrome, safari, firefox all 403; FlareSolverr cookies succeed
+    assert seen[3]["cookiefile"] == str(cf)
+    assert seen[3]["http_headers"]["User-Agent"] == "UA-FS"
 
 
 def test_run_with_rumble_retry_blocked_when_flaresolverr_disabled(monkeypatch, tmp_path):
@@ -125,7 +125,7 @@ def test_run_with_rumble_retry_blocked_when_flaresolverr_disabled(monkeypatch, t
     monkeypatch.setattr("services.downloader.yt_dlp.YoutubeDL", _make_fake_ydl("never", seen))
     with pytest.raises(RumbleBlockedError):
         _run_with_rumble_retry(RUMBLE_URL, {"quiet": True}, lambda ydl: ydl.extract_info(RUMBLE_URL, download=False))
-    assert len(seen) == 1  # no retry attempted
+    assert len(seen) == 3  # default + safari + firefox fingerprints, no FlareSolverr retry
 
 
 def test_run_with_rumble_retry_blocked_when_solve_returns_none(monkeypatch, tmp_path):
@@ -145,3 +145,52 @@ def test_run_with_rumble_retry_passthrough_youtube_403(monkeypatch):
     with pytest.raises(yt_dlp.utils.DownloadError):
         _run_with_rumble_retry(YT_URL, {"quiet": True}, lambda ydl: ydl.extract_info(YT_URL, download=False))
     assert len(seen) == 1
+
+
+# ── Fingerprint fallback (2026-09-30: Rumble rejects curl_cffi Chrome TLS) ────
+
+
+def test_rumble_403_retries_with_safari_before_flaresolverr(monkeypatch):
+    seen = []
+
+    class FingerprintYDL:
+        def __init__(self, opts):
+            self.target = getattr(opts.get("impersonate"), "client", None)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def operation(ydl):
+        seen.append(ydl.target)
+        if ydl.target != "safari":
+            raise yt_dlp.utils.DownloadError(ERR_403)
+        return "ok"
+
+    monkeypatch.setattr("services.downloader.yt_dlp.YoutubeDL", FingerprintYDL)
+    monkeypatch.setattr("services.cf_solver.solve", lambda url: pytest.fail("FlareSolverr must not be needed"))
+    opts = {"impersonate": yt_dlp.networking.impersonate.ImpersonateTarget("chrome", None, None, None)}
+    assert _run_with_rumble_retry(RUMBLE_URL, opts, operation) == "ok"
+    assert seen == ["chrome", "safari"]
+
+
+def test_rumble_403_on_every_fingerprint_still_raises_blocked(monkeypatch):
+    monkeypatch.setattr("services.downloader.yt_dlp.YoutubeDL", _FakeYDL)
+    monkeypatch.setattr(settings, "flaresolverr_url", "", raising=False)
+    with pytest.raises(RumbleBlockedError):
+        _run_with_rumble_retry(RUMBLE_URL, {}, lambda ydl: ydl.extract_info(RUMBLE_URL))
+
+
+def test_youtube_403_does_not_try_fingerprints(monkeypatch):
+    calls = []
+
+    class CountingYDL(_FakeYDL):
+        def __init__(self, opts):
+            calls.append(opts.get("impersonate"))
+
+    monkeypatch.setattr("services.downloader.yt_dlp.YoutubeDL", CountingYDL)
+    with pytest.raises(yt_dlp.utils.DownloadError):
+        _run_with_rumble_retry(YT_URL, {}, lambda ydl: ydl.extract_info(YT_URL))
+    assert len(calls) == 1
