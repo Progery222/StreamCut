@@ -11,6 +11,9 @@ from yt_dlp.networking.impersonate import ImpersonateTarget
 
 logger = logging.getLogger(__name__)
 
+# Impersonation targets tried, in order, after a Rumble Cloudflare 403 with the default (chrome).
+RUMBLE_IMPERSONATE_FALLBACKS = ("safari", "firefox")
+
 
 class RumbleBlockedError(Exception):
     """Rumble blocked the request with a Cloudflare HTTP 403 challenge.
@@ -63,6 +66,22 @@ def _run_with_rumble_retry(url: str, ydl_opts: dict, operation: Callable):
     except yt_dlp.utils.DownloadError as e:
         if not _is_rumble_403(url, e):
             raise
+        # Rumble's Cloudflare started rejecting curl_cffi's Chrome TLS fingerprints (every chrome
+        # target -> 403 on the page and the embed JSON) while Safari/Firefox pass end to end
+        # (2026-09-30). Try those before FlareSolverr, whose cookies don't help against a
+        # fingerprint block.
+        for target in RUMBLE_IMPERSONATE_FALLBACKS:
+            retry_opts = dict(ydl_opts)
+            retry_opts["impersonate"] = ImpersonateTarget(target, None, None, None)
+            try:
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    result = operation(ydl)
+                logger.info(f"Rumble 403 обойдён отпечатком {target}")
+                return result
+            except yt_dlp.utils.DownloadError as e_fp:
+                if not _is_rumble_403(url, e_fp):
+                    raise
+                logger.warning(f"Rumble 403 и с отпечатком {target}")
         overlaid = _flaresolverr_overlay(ydl_opts, url) if settings.flaresolverr_url else None
         if overlaid is None:
             raise RumbleBlockedError(str(e)) from e
