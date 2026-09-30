@@ -6,7 +6,7 @@
   <title>StreamCUT — AI Video Shorts</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
@@ -24,6 +24,26 @@
         <a href="#" onclick="toggleAuthMode(); return false" id="auth-toggle-link">Создать</a>
       </p>
       <p class="auth-error" id="auth-error"></p>
+    </div>
+  </div>
+
+  <!-- ZIP download progress modal -->
+  <div
+    class="modal-overlay hidden"
+    id="zip-progress-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="zip-progress-title"
+  >
+    <div class="modal-card zip-progress-card">
+      <h2 id="zip-progress-title">Скачивание</h2>
+      <div class="zip-progress-spinner" id="zip-progress-spinner"></div>
+      <div class="zip-progress-bar-track hidden" id="zip-progress-bar-track">
+        <div class="zip-progress-bar-fill" id="zip-progress-bar-fill"></div>
+      </div>
+      <p class="zip-progress-status" id="zip-progress-status" aria-live="polite"></p>
+      <p class="zip-progress-elapsed" id="zip-progress-elapsed"></p>
+      <button class="btn-secondary hidden" id="zip-progress-close-btn">Закрыть</button>
     </div>
   </div>
 
@@ -370,6 +390,6 @@
 
   </div>
 
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
