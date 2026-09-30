@@ -97,9 +97,9 @@ def test_non_overlapping_or_minor_overlap_both_kept(analyzer):
 
 def test_auto_target_formula():
     segments = [TranscriptSegment(start=0, end=1000, text="x", no_speech_prob=0.0)]
-    # speech_seconds=1000, avg_dur=(20+40)/2=30 -> round(1000/(2.5*30)) = round(13.33) = 13
+    # speech_seconds=1000, avg_dur=(20+40)/2=30 -> round(1000/(1.5*30)) = round(22.2) = 22
     target = MomentAnalyzer._compute_auto_target(segments, min_duration=20, max_duration=40)
-    assert target == 13
+    assert target == 22
 
 
 def test_auto_target_formula_clamped_to_minimum():
@@ -194,3 +194,30 @@ def test_top_up_not_triggered_when_target_already_met(analyzer, monkeypatch):
 
     assert len(moments) == 2
     assert call_log == []
+
+
+def test_auto_mode_target_counts_short_replies_filtered_from_the_prompt(analyzer, monkeypatch):
+    # 40 × (6 s statement + 2 s "Ну да" reply): the prompt filter drops the short replies, but the
+    # "Максимум" target must still be computed from all speech (320 s -> round(320/(1.5*30)) = 7).
+    segments = []
+    for k in range(40):
+        t = k * 8.0
+        statement = " ".join(f"w{k}_{i}" for i in range(20))  # unique, so repetition filter keeps it
+        segments.append(TranscriptSegment(start=t, end=t + 6, text=statement, no_speech_prob=0.0))
+        segments.append(TranscriptSegment(start=t + 6, end=t + 8, text=f"Ну да {k}", no_speech_prob=0.0))
+
+    seen = {}
+
+    async def fake_analyze_chunked(*_a, auto_target=None, **_k):
+        seen["auto_target"] = auto_target
+        return json.dumps({"moments": []})
+
+    async def fake_call_provider(prompt):
+        return json.dumps({"moments": []})
+
+    monkeypatch.setattr(analyzer, "_analyze_chunked", fake_analyze_chunked)
+    monkeypatch.setattr(analyzer, "_call_provider", fake_call_provider)
+
+    asyncio.run(analyzer.analyze(segments=segments, max_moments=0, min_duration=20, max_duration=40))
+
+    assert seen["auto_target"] == 7

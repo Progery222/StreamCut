@@ -1207,6 +1207,7 @@ function showStopped() {
 
 let _zipProgressElapsedTimer = null;
 let _zipProgressStartedAt = null;
+let _zipProgressHideTimer = null;
 
 function _zipProgressEl(id) {
   return document.getElementById(id);
@@ -1214,6 +1215,7 @@ function _zipProgressEl(id) {
 
 function _zipProgressShow(buildingText) {
   clearInterval(_zipProgressElapsedTimer);
+  clearTimeout(_zipProgressHideTimer);
   _zipProgressEl("zip-progress-status").textContent = buildingText;
   _zipProgressEl("zip-progress-spinner").classList.remove("hidden");
   _zipProgressEl("zip-progress-bar-track").classList.add("hidden");
@@ -1250,7 +1252,7 @@ function _zipProgressDone() {
   clearInterval(_zipProgressElapsedTimer);
   _zipProgressEl("zip-progress-status").textContent = "Готово";
   _zipProgressEl("zip-progress-bar-fill").style.width = "100%";
-  setTimeout(_zipProgressHide, 1500);
+  _zipProgressHideTimer = setTimeout(_zipProgressHide, 1500);
 }
 
 function _zipProgressFail(message) {
@@ -1289,19 +1291,17 @@ async function _downloadWithProgress(url, filename, buildingText) {
 
     _zipProgressStartDownloadPhase();
     const totalBytes = Number(res.headers.get("Content-Length")) || 0;
-    const reader = res.body.getReader();
-    const chunks = [];
     let receivedBytes = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      receivedBytes += value.length;
-      _zipProgressUpdateDownloadPhase(receivedBytes, totalBytes);
-    }
-
-    const blob = new Blob(chunks);
+    // Count bytes as they pass through, but let the browser assemble the Blob itself
+    // (Response.blob() may back large bodies with disk) instead of holding every chunk in JS.
+    const counter = new TransformStream({
+      transform(chunk, controller) {
+        receivedBytes += chunk.byteLength;
+        _zipProgressUpdateDownloadPhase(receivedBytes, totalBytes);
+        controller.enqueue(chunk);
+      },
+    });
+    const blob = await new Response(res.body.pipeThrough(counter)).blob();
     const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = blobUrl;

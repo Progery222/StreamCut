@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 from pathlib import Path
 
@@ -420,6 +421,7 @@ class MomentAnalyzer:
         min_duration: int,
         max_duration: int,
         detected_lang: str,
+        auto_target: int | None = None,
     ) -> str:
         """Разбивает длинный транскрипт на чанки по ~15 мин и анализирует каждый."""
         CHUNK_DURATION = self._CHUNK_DURATION_SECONDS
@@ -452,7 +454,8 @@ class MomentAnalyzer:
             # as you like" prompt repeated per chunk led to inconsistent, often conservative,
             # per-chunk counts. Share of the same auto target used for the final [:max_moments]
             # cut, floored at 5 so a short last chunk isn't asked for a fraction of a moment.
-            auto_target = self._compute_auto_target(segments, min_duration, max_duration)
+            if auto_target is None:
+                auto_target = self._compute_auto_target(segments, min_duration, max_duration)
             moments_per_chunk = max(5, round(auto_target / num_chunks))
         else:
             moments_per_chunk = max(3, (max_moments * 2) // num_chunks)
@@ -604,12 +607,12 @@ class MomentAnalyzer:
     @staticmethod
     def _compute_auto_target(segments: list[TranscriptSegment], min_duration: int, max_duration: int) -> int:
         """Target moment count for max_moments=0 ("Максимум"): scales with how much filtered
-        speech there actually is, roughly one moment per 2.5 average-length clips of speech."""
+        speech there actually is, roughly one moment per 1.5 average-length clips of speech."""
         speech_seconds = sum(s.end - s.start for s in segments)
         avg_duration = (min_duration + max_duration) / 2
         if avg_duration <= 0:
             return 3
-        return max(3, min(100, round(speech_seconds / (2.5 * avg_duration))))
+        return max(3, min(100, round(speech_seconds / (1.5 * avg_duration))))
 
     def _chunk_windows(self, total_duration: float) -> list[tuple[float, float]]:
         """Same 900s windows _analyze_chunked slices the transcript into — a single window
@@ -635,8 +638,8 @@ class MomentAnalyzer:
         fallback_index: int,
     ) -> VideoMoment | None:
         """Validate and normalize one raw AI moment dict, logging why it was dropped.
-        segments = filtered speech segments (for snapping/gap/density); all_segments =
-        the original unfiltered transcript (for the music-content check)."""
+        segments = filtered speech segments (for snapping); all_segments = the original
+        unfiltered transcript (silence/density minus music segments, and the music check)."""
         if not isinstance(m, dict):
             logger.warning(f"Момент не является объектом, пропущен: {m}")
             return None
@@ -675,9 +678,12 @@ class MomentAnalyzer:
             duration = max_duration
             logger.info(f"  -> обрезан до {duration:.0f}s")
 
-        # Тишина: длинная пауза внутри клипа ИЛИ низкая общая плотность речи
-        max_gap = self._max_silence_gap(segments, start, end)
-        speech_ratio = self._speech_density(segments, start, end)
+        # Тишина: длинная пауза внутри клипа ИЛИ низкая общая плотность речи. Меряем по полному
+        # транскрипту без музыки: фильтр промпта выкидывает короткие реплики («Ну да»), и по нему
+        # обычный диалог выглядел как паузы 4–16 с (прод: 242 сегмента → 89, все моменты отбракованы).
+        timing = [s for s in all_segments if s.end > start and s.start < end and not self._is_music_segment(s)]
+        max_gap = self._max_silence_gap(timing, start, end)
+        speech_ratio = self._speech_density(timing, start, end)
         if max_gap > MAX_SILENCE_GAP_SECONDS or speech_ratio < MIN_SPEECH_DENSITY:
             logger.info(f"Пропуск момента {start:.1f}-{end:.1f}: пауза {max_gap:.1f}s, речь {speech_ratio:.0%}")
             return None
@@ -723,7 +729,16 @@ class MomentAnalyzer:
             return kept
 
         windows = self._chunk_windows(total_duration)
-        share = max(1, round(target / len(windows)))
+        # Квота окна пропорциональна речи в нём (без музыки): при равных долях пустые окна
+        # (заставка стрима) съедали квоту, а добор шёл туда, где говорить не о чем.
+        speech = [s for s in all_segments if not self._is_music_segment(s)]
+
+        def _window_speech(w_start: float, w_end: float) -> float:
+            return sum(max(0.0, min(s.end, w_end) - max(s.start, w_start)) for s in speech)
+
+        window_speech = [_window_speech(w_start, w_end) for w_start, w_end in windows]
+        total_speech = sum(window_speech) or 1.0
+        shares = [math.ceil(target * ws / total_speech) for ws in window_speech]
 
         for round_idx in range(1, 3):
             if len(kept) >= target:
@@ -732,7 +747,7 @@ class MomentAnalyzer:
             requested_total = 0
             received_total = 0
 
-            for w_start, w_end in windows:
+            for (w_start, w_end), share in zip(windows, shares, strict=True):
                 if len(kept) >= target:
                     break
                 window_segments = [s for s in segments if s.end > w_start and s.start < w_end]
@@ -769,9 +784,14 @@ class MomentAnalyzer:
                     logger.warning(f"Топ-ап раунд {round_idx} ({w_start:.0f}-{w_end:.0f}): ошибка провайдера: {e}")
                     continue
 
-                raw_moments = (
-                    data if isinstance(data, list) else data.get("moments", data.get("clips", data.get("shorts", [])))
-                )
+                if isinstance(data, list):
+                    raw_moments = data
+                elif isinstance(data, dict):
+                    raw_moments = data.get("moments", data.get("clips", data.get("shorts", [])))
+                else:
+                    raw_moments = []
+                if not isinstance(raw_moments, list):
+                    raw_moments = []
                 received_total += len(raw_moments)
 
                 new_candidates = []
@@ -823,12 +843,17 @@ class MomentAnalyzer:
         logger.info(f"Язык транскрипта: {detected_lang}")
 
         # Используем чанкирование всегда, чтобы обойти потери контекста и лимиты токенов
+        # «Максимум»: цель по всей речи без музыки — фильтр промпта теряет короткие реплики
+        # (на q-day ~40% речи), и цель по нему занижалась.
+        speech_segments = [s for s in all_segments if not self._is_music_segment(s)]
+        auto_target = self._compute_auto_target(speech_segments, min_duration, max_duration)
         raw = await self._analyze_chunked(
             segments,
             max_moments,
             min_duration,
             max_duration,
             detected_lang,
+            auto_target=auto_target,
         )
 
         logger.info(f"Ответ от AI: {raw[:200]}...")
@@ -855,7 +880,7 @@ class MomentAnalyzer:
         moments = self._dedupe(candidates)
         logger.info(f"После валидации и дедупликации: {len(moments)} моментов")
 
-        target = max_moments if max_moments > 0 else self._compute_auto_target(segments, min_duration, max_duration)
+        target = max_moments if max_moments > 0 else auto_target
         if len(moments) < target:
             moments = await self._top_up_moments(
                 moments, target, segments, all_segments, total_duration, min_duration, max_duration, detected_lang
