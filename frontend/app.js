@@ -247,7 +247,7 @@ async function loadHistory() {
         <div class="history-info">
           <span class="history-title">${j.shorts.length} шортс · ${j.message}</span>
         </div>
-        <a href="${API_BASE}/jobs/${j.job_id}/zip" class="link-sm" style="margin-left:auto">ZIP</a>
+        <a href="#" onclick="downloadZip('${j.job_id}', ${j.shorts.length}); return false" class="link-sm" style="margin-left:auto">ZIP</a>
       </div>
     `).join("");
   } catch {}
@@ -455,7 +455,7 @@ function showBatchResults(jobs) {
   actions.style.cssText = "display:flex;gap:12px;margin-top:1.5rem;flex-wrap:wrap;";
   const doneJobs = jobs.filter(j => j.status === "done" && j.shorts?.length);
   const zipButtons = doneJobs.map(j =>
-    `<button class="btn-primary" onclick="downloadZip('${j.job_id}')">
+    `<button class="btn-primary" onclick="downloadZip('${j.job_id}', ${j.shorts.length})">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       ZIP${doneJobs.length > 1 ? ` · ${j.shorts.length} шортс` : ""}
     </button>`
@@ -727,7 +727,7 @@ function showResults(data) {
   let buttons = "";
   if (shorts.length > 0) {
     buttons += `
-      <button class="btn-primary" onclick="downloadZip('${currentJobId}')">
+      <button class="btn-primary" onclick="downloadZip('${currentJobId}', ${shorts.length})">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Скачать все ZIP
       </button>`;
@@ -1203,43 +1203,136 @@ function showStopped() {
   document.getElementById("batch-stop-btn").disabled = true;
 }
 
-// === Download ZIP ===
+// === Download ZIP (with a build/download progress modal) ===
 
-async function downloadZip(jobId) {
-  try {
-    const res = await fetch(`${API_BASE}/jobs/${jobId}/zip`, { headers: authHeaders() });
-    if (!res.ok) throw new Error("Ошибка скачивания");
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `shorts-${jobId.slice(0, 8)}.zip`;
-    a.click();
-    URL.revokeObjectURL(url);
-  } catch (e) { alert(e.message); }
+let _zipProgressElapsedTimer = null;
+let _zipProgressStartedAt = null;
+let _zipProgressHideTimer = null;
+
+function _zipProgressEl(id) {
+  return document.getElementById(id);
 }
 
-async function downloadShortZip(button, jobId, index, filename) {
-  if (button) button.disabled = true;
+function _zipProgressShow(buildingText) {
+  clearInterval(_zipProgressElapsedTimer);
+  clearTimeout(_zipProgressHideTimer);
+  _zipProgressEl("zip-progress-status").textContent = buildingText;
+  _zipProgressEl("zip-progress-spinner").classList.remove("hidden");
+  _zipProgressEl("zip-progress-bar-track").classList.add("hidden");
+  _zipProgressEl("zip-progress-bar-fill").style.width = "0%";
+  _zipProgressEl("zip-progress-elapsed").textContent = "";
+  _zipProgressEl("zip-progress-close-btn").classList.add("hidden");
+  _zipProgressEl("zip-progress-modal").classList.remove("hidden");
+
+  _zipProgressStartedAt = Date.now();
+  _zipProgressElapsedTimer = setInterval(() => {
+    const sec = Math.floor((Date.now() - _zipProgressStartedAt) / 1000);
+    _zipProgressEl("zip-progress-elapsed").textContent = `${sec} с`;
+  }, 1000);
+}
+
+function _zipProgressStartDownloadPhase() {
+  _zipProgressEl("zip-progress-spinner").classList.add("hidden");
+  _zipProgressEl("zip-progress-bar-track").classList.remove("hidden");
+}
+
+function _zipProgressUpdateDownloadPhase(receivedBytes, totalBytes) {
+  const receivedMb = (receivedBytes / (1024 * 1024)).toFixed(1);
+  if (totalBytes > 0) {
+    const pct = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
+    const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+    _zipProgressEl("zip-progress-status").textContent = `Скачиваем: ${receivedMb} из ${totalMb} МБ (${pct}%)`;
+    _zipProgressEl("zip-progress-bar-fill").style.width = `${pct}%`;
+  } else {
+    _zipProgressEl("zip-progress-status").textContent = `Скачиваем: ${receivedMb} МБ`;
+  }
+}
+
+function _zipProgressDone() {
+  clearInterval(_zipProgressElapsedTimer);
+  _zipProgressEl("zip-progress-status").textContent = "Готово";
+  _zipProgressEl("zip-progress-bar-fill").style.width = "100%";
+  _zipProgressHideTimer = setTimeout(_zipProgressHide, 1500);
+}
+
+function _zipProgressFail(message) {
+  clearInterval(_zipProgressElapsedTimer);
+  _zipProgressEl("zip-progress-spinner").classList.add("hidden");
+  _zipProgressEl("zip-progress-bar-track").classList.add("hidden");
+  _zipProgressEl("zip-progress-status").textContent = message;
+  const closeBtn = _zipProgressEl("zip-progress-close-btn");
+  closeBtn.classList.remove("hidden");
+  closeBtn.onclick = _zipProgressHide;
+}
+
+function _zipProgressHide() {
+  clearInterval(_zipProgressElapsedTimer);
+  _zipProgressEl("zip-progress-modal").classList.add("hidden");
+}
+
+// Fetches `url`, showing a build/download progress modal throughout, then saves the result
+// as `filename`. Phase 1 (server still building the archive) is an indeterminate spinner
+// with an elapsed-seconds counter; phase 2 reads the body stream via getReader() and shows
+// a real progress bar against Content-Length (or just the received MB if that header is
+// missing); phase 3 shows "Готово" and auto-closes. Throws on failure, after showing the
+// error in the modal with a "Закрыть" button — callers decide whether to also alert/log.
+async function _downloadWithProgress(url, filename, buildingText) {
+  _zipProgressShow(buildingText);
   try {
-    const res = await fetch(`${API_BASE}/jobs/${jobId}/shorts/${index}/zip`, { headers: authHeaders() });
+    const res = await fetch(url, { headers: authHeaders() });
     if (!res.ok) {
       let message = "Ошибка скачивания";
       try {
         const body = await res.json();
         if (body && body.detail) message = body.detail;
-      } catch (_) { /* not JSON — keep the generic message */ }
+      } catch (_) { /* response wasn't JSON — keep the generic message */ }
       throw new Error(message);
     }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const stem = (filename || "short").replace(/\.[^./]+$/, "") || "short";
+
+    _zipProgressStartDownloadPhase();
+    const totalBytes = Number(res.headers.get("Content-Length")) || 0;
+    let receivedBytes = 0;
+    // Count bytes as they pass through, but let the browser assemble the Blob itself
+    // (Response.blob() may back large bodies with disk) instead of holding every chunk in JS.
+    const counter = new TransformStream({
+      transform(chunk, controller) {
+        receivedBytes += chunk.byteLength;
+        _zipProgressUpdateDownloadPhase(receivedBytes, totalBytes);
+        controller.enqueue(chunk);
+      },
+    });
+    const blob = await new Response(res.body.pipeThrough(counter)).blob();
+    const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = `${stem}.zip`;
+    a.href = blobUrl;
+    a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
-  } catch (e) { alert(e.message); }
+    URL.revokeObjectURL(blobUrl);
+
+    _zipProgressDone();
+  } catch (e) {
+    _zipProgressFail(e.message || "Ошибка скачивания");
+    throw e;
+  }
+}
+
+async function downloadZip(jobId, shortsCount) {
+  const buildingText = shortsCount > 0 ? `Собираем архив из ${shortsCount} видео…` : "Собираем архив…";
+  try {
+    await _downloadWithProgress(`${API_BASE}/jobs/${jobId}/zip`, `shorts-${jobId.slice(0, 8)}.zip`, buildingText);
+  } catch (_) { /* already shown in the progress modal */ }
+}
+
+async function downloadShortZip(button, jobId, index, filename) {
+  if (button) button.disabled = true;
+  const stem = (filename || "short").replace(/\.[^./]+$/, "") || "short";
+  try {
+    await _downloadWithProgress(
+      `${API_BASE}/jobs/${jobId}/shorts/${index}/zip`,
+      `${stem}.zip`,
+      "Готовим видео с описанием…"
+    );
+  } catch (_) { /* already shown in the progress modal */ }
   finally { if (button) button.disabled = false; }
 }
 
