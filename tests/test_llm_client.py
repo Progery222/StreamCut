@@ -14,6 +14,13 @@ from services.openai_http import chat_client_credentials
 from services.post_generator import PostGenerator
 
 
+async def _no_more_moments(_prompt: str) -> str:
+    """Stub for MomentAnalyzer._call_provider: a network-free "found nothing new" response,
+    for tests whose single kept moment is below the target and would otherwise make
+    analyze() try to top up via a real (unmocked) provider call."""
+    return '{"moments": []}'
+
+
 def test_credentials_pair_set_uses_llm_base_url_and_key(monkeypatch):
     monkeypatch.setattr(settings, "llm_base_url", "https://openrouter.ai/api/v1", raising=False)
     monkeypatch.setattr(settings, "llm_api_key", "or-test", raising=False)
@@ -174,6 +181,9 @@ def test_malformed_moment_is_skipped_not_raised(monkeypatch):
         )
 
     monkeypatch.setattr(analyzer, "_analyze_chunked", fake_analyze_chunked)
+    # Only 1 of 2 moments survives validation, below the max_moments=5 target, so analyze()
+    # will try to top up — stub the provider call so that stays network-free and deterministic.
+    monkeypatch.setattr(analyzer, "_call_provider", _no_more_moments)
 
     segments = [TranscriptSegment(start=0, end=100, text="word " * 40, no_speech_prob=0.0)]
 
@@ -198,6 +208,9 @@ def test_non_dict_moment_is_skipped_not_raised(monkeypatch):
         )
 
     monkeypatch.setattr(analyzer, "_analyze_chunked", fake_analyze_chunked)
+    # Only 1 of 2 moments survives validation, below the max_moments=5 target, so analyze()
+    # will try to top up — stub the provider call so that stays network-free and deterministic.
+    monkeypatch.setattr(analyzer, "_call_provider", _no_more_moments)
 
     segments = [TranscriptSegment(start=0, end=100, text="word " * 40, no_speech_prob=0.0)]
 
@@ -215,6 +228,9 @@ def test_fractional_score_string_is_coerced(monkeypatch):
         return json.dumps({"moments": [{"start": 0, "end": 50, "title": "good", "description": "", "score": "7.5"}]})
 
     monkeypatch.setattr(analyzer, "_analyze_chunked", fake_analyze_chunked)
+    # Only 1 moment total, below the max_moments=5 target, so analyze() will try to top up —
+    # stub the provider call so that stays network-free and deterministic.
+    monkeypatch.setattr(analyzer, "_call_provider", _no_more_moments)
 
     segments = [TranscriptSegment(start=0, end=100, text="word " * 40, no_speech_prob=0.0)]
 
@@ -232,6 +248,9 @@ def test_null_score_falls_back_to_default(monkeypatch):
         return json.dumps({"moments": [{"start": 0, "end": 50, "title": "good", "description": "", "score": None}]})
 
     monkeypatch.setattr(analyzer, "_analyze_chunked", fake_analyze_chunked)
+    # Only 1 moment total, below the max_moments=5 target, so analyze() will try to top up —
+    # stub the provider call so that stays network-free and deterministic.
+    monkeypatch.setattr(analyzer, "_call_provider", _no_more_moments)
 
     segments = [TranscriptSegment(start=0, end=100, text="word " * 40, no_speech_prob=0.0)]
 

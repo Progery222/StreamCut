@@ -20,6 +20,13 @@ _MUSIC_PATTERNS = re.compile(
 )
 _MUSIC_SYMBOLS = re.compile(r"^[\s♪♫🎵🎶🎤\.\,\!\?\-–—…\*#]+$")
 
+# A moment is rejected only if it contains a silence stretch longer than this, OR its
+# overall speech density falls below this floor. Replaces a flat 0.7 density cutoff that
+# dropped normal two-person dialogue (Whisper segments exclude inter-phrase pauses, so
+# ordinary back-and-forth commonly measures 60-69% "speech" even with no dead air).
+MAX_SILENCE_GAP_SECONDS = 3.0
+MIN_SPEECH_DENSITY = 0.45
+
 # Whisper галлюцинирует на музыке — повторяет одну фразу или выдаёт бред
 _HALLUCINATION_PHRASES = {
     "thank you",
@@ -55,7 +62,7 @@ SYSTEM_PROMPT = """Ты — опытный видеоредактор и спе�
 - Болтовню ни о чём, переходы между темами
 - Первые 2-3 минуты стрима (обычно заставка + приветствие)
 
-Если момент не заставляет остановить скролл — НЕ БЕРИ ЕГО. Лучше 2 огненных клипа, чем 5 средних.
+Если момент не заставляет остановить скролл — НЕ БЕРИ ЕГО.
 
 КРИТИЧЕСКИ ВАЖНО:
 - Анализируй ТЕКСТ ТРАНСКРИПТА — это твой главный источник.
@@ -67,7 +74,7 @@ USER_PROMPT_TEMPLATE = """Вот транскрипт видео с времен
 
 {transcript}
 
-Выбери МАКСИМАЛЬНО ВОЗМОЖНОЕ количество лучших моментов для шортсов (стремись сгенерировать ровно {max_moments} моментов, если длина транскрипта это позволяет!). Каждый момент должен быть от {min_dur} до {max_dur} секунд. Бери реально интересные, вирусные, цепляющие моменты. Не ленись и пройди по всему транскрипту от начала до конца, чтобы найти заявленное количество — {max_moments}. ОБЯЗАТЕЛЬНО делай шортсы РАЗНОЙ длины, подстраивайся под смысл разговора (например, один на 25 секунд, другой на 50). Не делай все клипы короткими!
+Выбери МАКСИМАЛЬНО ВОЗМОЖНОЕ количество лучших моментов для шортсов (стремись сгенерировать не меньше {max_moments} моментов, если длина транскрипта это позволяет!). Каждый момент должен быть от {min_dur} до {max_dur} секунд. Бери реально интересные, вирусные, цепляющие моменты. Не ленись и пройди по всему транскрипту от начала до конца, чтобы найти заявленное количество — {max_moments}. ОБЯЗАТЕЛЬНО делай шортсы РАЗНОЙ длины, подстраивайся под смысл разговора (например, один на 25 секунд, другой на 50). Не делай все клипы короткими!
 
 Верни JSON объект с ключом "moments" — массив объектов:
 [
@@ -97,7 +104,7 @@ USER_PROMPT_TEMPLATE_AUTO = """Вот транскрипт видео с вре�
 
 {transcript}
 
-Найди ВСЕ качественные моменты для шортсов. Не ограничивайся определённым количеством — ищи столько, сколько видео позволяет. Качество важнее количества, но не останавливайся после первых находок. Каждый момент должен быть от {min_dur} до {max_dur} секунд. Бери реально интересные, вирусные, цепляющие моменты. Не ленись и пройди по всему транскрипту от начала до конца, чтобы найти все качественные моменты. ОБЯЗАТЕЛЬНО делай шортсы РАЗНОЙ длины, подстраивайся под смысл разговора (например, один на 25 секунд, другой на 50). Не делай все клипы короткими!
+Найди ВСЕ качественные моменты для шортсов. Не ограничивайся определённым количеством — ищи столько, сколько видео позволяет, не останавливайся после первых находок. Каждый момент должен быть от {min_dur} до {max_dur} секунд. Бери реально интересные, вирусные, цепляющие моменты. Не ленись и пройди по всему транскрипту от начала до конца, чтобы найти все качественные моменты. ОБЯЗАТЕЛЬНО делай шортсы РАЗНОЙ длины, подстраивайся под смысл разговора (например, один на 25 секунд, другой на 50). Не делай все клипы короткими!
 
 Верни JSON объект с ключом "moments" — массив объектов:
 [
@@ -122,8 +129,40 @@ USER_PROMPT_TEMPLATE_AUTO = """Вот транскрипт видео с вре�
 
 CRITICAL: The language of title, hook, description MUST match the transcript language. If transcript is in English — respond in English. If in Russian — respond in Russian."""
 
+TOP_UP_PROMPT_TEMPLATE = """Вот фрагмент транскрипта видео с временными метками (формат: [секунды] текст).
+ВАЖНО: язык транскрипта — {detected_lang}. Все поля (title, hook, description) пиши СТРОГО на {detected_lang}.
+
+{transcript}
+
+Из этого фрагмента уже выбраны моменты со следующими диапазонами (в секундах): {existing_ranges}. Найди ЕЩЁ {needed} новых момент(ов) для шортсов — ОБЯЗАТЕЛЬНО из ДРУГИХ участков фрагмента, не пересекающихся с уже выбранными диапазонами. Каждый момент должен быть от {min_dur} до {max_dur} секунд. Бери реально интересные, вирусные, цепляющие моменты.
+
+Верни JSON объект с ключом "moments" — массив объектов:
+[
+  {{
+    "start": <число секунд>,
+    "end": <число секунд>,
+    "title": "<короткий цепляющий заголовок>",
+    "description": "<описание что происходит в клипе, 1-2 предложения>",
+    "score": <оценка виральности от 1 до 10>,
+    "hook": "<цепляющая фраза для первых 3 сек, максимум 8 слов — крючок>",
+    "mood": "<настроение клипа: upbeat, calm или motivation>"
+  }}
+]
+
+Требования:
+1. start и end — точные числа секунд из транскрипта. Начинай с НАЧАЛА фразы, не с тишины
+2. НЕ пересекайся с уже выбранными диапазонами: {existing_ranges}
+3. Выбирай только завершённые мысли, не обрезай на полуслове
+4. ЯЗЫК: title, hook и description пиши НА ТОМ ЖЕ ЯЗЫКЕ что и текст транскрипта
+
+CRITICAL: The language of title, hook, description MUST match the transcript language."""
+
 
 class MomentAnalyzer:
+    # Chunk/window size shared by _analyze_chunked's per-chunk prompting and the top-up
+    # pass's per-window bookkeeping, so both slice the transcript identically.
+    _CHUNK_DURATION_SECONDS = 900  # 15 минут
+
     def __init__(self):
         self.provider = settings.analyzer_provider
         if self.provider == "ollama":
@@ -361,6 +400,19 @@ class MomentAnalyzer:
             return 0
         return min(100, int(segments[-1].end / min_duration))
 
+    async def _call_provider(self, prompt: str) -> str:
+        """Dispatch a single prompt to the configured provider. Shared by _analyze_chunked's
+        per-chunk loop and the top-up pass, which both need identical provider/fallback
+        behaviour."""
+        if self.provider == "gemini" and settings.gemini_api_key:
+            return await self._call_gemini(prompt)
+        elif self.provider == "ollama":
+            try:
+                return await self._call_ollama(prompt)
+            except Exception:
+                pass
+        return await self._call_openai(prompt)
+
     async def _analyze_chunked(
         self,
         segments: list[TranscriptSegment],
@@ -370,18 +422,8 @@ class MomentAnalyzer:
         detected_lang: str,
     ) -> str:
         """Разбивает длинный транскрипт на чанки по ~15 мин и анализирует каждый."""
-        CHUNK_DURATION = 900  # 15 минут
+        CHUNK_DURATION = self._CHUNK_DURATION_SECONDS
         total_dur = segments[-1].end if segments else 0
-
-        async def _call_provider(prompt: str) -> str:
-            if self.provider == "gemini" and settings.gemini_api_key:
-                return await self._call_gemini(prompt)
-            elif self.provider == "ollama":
-                try:
-                    return await self._call_ollama(prompt)
-                except Exception:
-                    pass
-            return await self._call_openai(prompt)
 
         if total_dur <= CHUNK_DURATION * 1.5:
             transcript = self._format_transcript(segments)
@@ -392,12 +434,12 @@ class MomentAnalyzer:
                 transcript,
                 detected_lang,
             )
-            raw = await _call_provider(user_prompt)
+            raw = await self._call_provider(user_prompt)
             try:
                 self._parse_json_response(raw)
             except (ValueError, json.JSONDecodeError):
                 logger.warning("Одиночный запрос: не-JSON/пустой ответ, retry...")
-                raw = await _call_provider(user_prompt)
+                raw = await self._call_provider(user_prompt)
             return raw
 
         all_moments = []
@@ -406,7 +448,12 @@ class MomentAnalyzer:
         chunk_idx = 0
         num_chunks = max(1, int(total_dur / CHUNK_DURATION))
         if max_moments == 0:
-            moments_per_chunk = max(5, int(CHUNK_DURATION / 30))
+            # Auto mode still needs a concrete per-chunk number — an unbounded "find as many
+            # as you like" prompt repeated per chunk led to inconsistent, often conservative,
+            # per-chunk counts. Share of the same auto target used for the final [:max_moments]
+            # cut, floored at 5 so a short last chunk isn't asked for a fraction of a moment.
+            auto_target = self._compute_auto_target(segments, min_duration, max_duration)
+            moments_per_chunk = max(5, round(auto_target / num_chunks))
         else:
             moments_per_chunk = max(3, (max_moments * 2) // num_chunks)
 
@@ -420,11 +467,10 @@ class MomentAnalyzer:
                 continue
 
             transcript = self._format_transcript(chunk_segs)
-            logger.info(f"Ollama чанк {chunk_idx}: {chunk_start:.0f}s-{chunk_end:.0f}s ({len(chunk_segs)} сегментов)")
+            logger.info(f"Чанк {chunk_idx}: {chunk_start:.0f}s-{chunk_end:.0f}s ({len(chunk_segs)} сегментов)")
 
-            chunk_max_moments = 0 if max_moments == 0 else moments_per_chunk
             user_prompt = self._get_user_prompt(
-                chunk_max_moments,
+                moments_per_chunk,
                 min_duration,
                 max_duration,
                 transcript,
@@ -432,12 +478,12 @@ class MomentAnalyzer:
             )
 
             try:
-                raw = await _call_provider(user_prompt)
+                raw = await self._call_provider(user_prompt)
                 try:
                     data = self._parse_json_response(raw)
                 except (ValueError, json.JSONDecodeError):
                     logger.warning(f"Чанк {chunk_idx}: не-JSON, retry...")
-                    raw = await _call_provider(user_prompt)
+                    raw = await self._call_provider(user_prompt)
                     try:
                         data = self._parse_json_response(raw)
                     except (ValueError, json.JSONDecodeError):
@@ -451,7 +497,7 @@ class MomentAnalyzer:
                     chunk_moments = data
                 else:
                     chunk_moments = data.get("moments", data.get("clips", data.get("shorts", [])))
-                logger.info(f"Ollama чанк {chunk_idx}: найдено {len(chunk_moments)} моментов")
+                logger.info(f"Чанк {chunk_idx}: найдено {len(chunk_moments)} моментов")
                 all_moments.extend(chunk_moments)
             except Exception as e:
                 logger.warning(f"Чанк {chunk_idx} ошибка провайдера: {e}")
@@ -495,6 +541,265 @@ class MomentAnalyzer:
             lines.append(f"[{seg.start:.1f}] {seg.text}")
         return "\n".join(lines)
 
+    @staticmethod
+    def _max_silence_gap(segments: list[TranscriptSegment], start: float, end: float) -> float:
+        """Longest silent stretch inside [start, end], including the lead-in gap (start to
+        the first speech) and the trail-out gap (last speech to end). Uses word-level
+        timestamps when a segment has them (tighter — catches pauses inside a sentence, not
+        just between segments); falls back to the segment's own [start, end] otherwise."""
+        in_range = [s for s in segments if s.end > start and s.start < end]
+        if not in_range:
+            return end - start
+
+        intervals: list[tuple[float, float]] = []
+        for seg in in_range:
+            if seg.words:
+                for w in seg.words:
+                    w_start, w_end = max(w.start, start), min(w.end, end)
+                    if w_end > w_start:
+                        intervals.append((w_start, w_end))
+            else:
+                s_start, s_end = max(seg.start, start), min(seg.end, end)
+                if s_end > s_start:
+                    intervals.append((s_start, s_end))
+
+        if not intervals:
+            return end - start
+
+        intervals.sort()
+        merged = [intervals[0]]
+        for s, e in intervals[1:]:
+            last_start, last_end = merged[-1]
+            if s <= last_end:
+                merged[-1] = (last_start, max(last_end, e))
+            else:
+                merged.append((s, e))
+
+        max_gap = merged[0][0] - start
+        for i in range(len(merged) - 1):
+            max_gap = max(max_gap, merged[i + 1][0] - merged[i][1])
+        return max(max_gap, end - merged[-1][1])
+
+    @staticmethod
+    def _overlap_ratio(a: VideoMoment, b: VideoMoment) -> float:
+        """Overlap duration as a fraction of the SHORTER of the two moments' durations."""
+        overlap = min(a.end, b.end) - max(a.start, b.start)
+        if overlap <= 0:
+            return 0.0
+        shorter = min(a.end - a.start, b.end - b.start)
+        return overlap / shorter if shorter > 0 else 0.0
+
+    @classmethod
+    def _dedupe(cls, candidates: list[VideoMoment]) -> list[VideoMoment]:
+        """Drop a candidate overlapping an already-kept moment by more than half of the
+        shorter one's duration. Candidates are processed score-first, so whichever moment of
+        an overlapping pair is kept is always the higher-scoring one."""
+        kept: list[VideoMoment] = []
+        for cand in sorted(candidates, key=lambda m: m.score, reverse=True):
+            if any(cls._overlap_ratio(cand, k) > 0.5 for k in kept):
+                continue
+            kept.append(cand)
+        return kept
+
+    @staticmethod
+    def _compute_auto_target(segments: list[TranscriptSegment], min_duration: int, max_duration: int) -> int:
+        """Target moment count for max_moments=0 ("Максимум"): scales with how much filtered
+        speech there actually is, roughly one moment per 2.5 average-length clips of speech."""
+        speech_seconds = sum(s.end - s.start for s in segments)
+        avg_duration = (min_duration + max_duration) / 2
+        if avg_duration <= 0:
+            return 3
+        return max(3, min(100, round(speech_seconds / (2.5 * avg_duration))))
+
+    def _chunk_windows(self, total_duration: float) -> list[tuple[float, float]]:
+        """Same 900s windows _analyze_chunked slices the transcript into — a single window
+        covering the whole video when it's short enough for the single-call path."""
+        chunk = self._CHUNK_DURATION_SECONDS
+        if total_duration <= chunk * 1.5:
+            return [(0.0, total_duration)]
+        windows = []
+        start = 0.0
+        while start < total_duration:
+            windows.append((start, start + chunk))
+            start += chunk
+        return windows
+
+    def _validate_moment(
+        self,
+        m: dict,
+        segments: list[TranscriptSegment],
+        all_segments: list[TranscriptSegment],
+        total_duration: float,
+        min_duration: int,
+        max_duration: int,
+        fallback_index: int,
+    ) -> VideoMoment | None:
+        """Validate and normalize one raw AI moment dict, logging why it was dropped.
+        segments = filtered speech segments (for snapping/gap/density); all_segments =
+        the original unfiltered transcript (for the music-content check)."""
+        if not isinstance(m, dict):
+            logger.warning(f"Момент не является объектом, пропущен: {m}")
+            return None
+
+        try:
+            start = float(m.get("start", 0))
+            end = float(m.get("end", 0))
+        except (ValueError, TypeError):
+            logger.warning(f"Момент с некорректными start/end пропущен: {m}")
+            return None
+
+        logger.info(f"Момент: {start:.1f}-{end:.1f} '{m.get('title', '?')}'")
+
+        if start >= end or (start == 0 and end == 0):
+            logger.info("  -> пропуск: невалидные таймкоды")
+            return None
+        if end > total_duration + 30:
+            logger.info(f"  -> пропуск: end ({end:.1f}) > total_duration ({total_duration:.1f})")
+            return None
+
+        # Привязка границ к реальным сегментам речи (убираем тишину)
+        start, end = self._snap_to_speech(segments, start, end)
+        if start >= end:
+            logger.info("  -> пропуск: snap_to_speech обнулил диапазон")
+            return None
+
+        duration = end - start
+        if duration < min_duration:
+            gap = min_duration - duration
+            start = max(0, start - gap / 2)
+            end = min(total_duration, end + gap / 2)
+            duration = end - start
+        # Слишком длинные — всегда обрезаем до заданного лимита
+        if duration > max_duration:
+            end = start + max_duration
+            duration = max_duration
+            logger.info(f"  -> обрезан до {duration:.0f}s")
+
+        # Тишина: длинная пауза внутри клипа ИЛИ низкая общая плотность речи
+        max_gap = self._max_silence_gap(segments, start, end)
+        speech_ratio = self._speech_density(segments, start, end)
+        if max_gap > MAX_SILENCE_GAP_SECONDS or speech_ratio < MIN_SPEECH_DENSITY:
+            logger.info(f"Пропуск момента {start:.1f}-{end:.1f}: пауза {max_gap:.1f}s, речь {speech_ratio:.0%}")
+            return None
+
+        # Проверка: нет ли музыки в оригинале в этом диапазоне
+        orig_in_range = [s for s in all_segments if s.end > start and s.start < end]
+        music_count = sum(1 for s in orig_in_range if self._is_music_segment(s))
+        if orig_in_range and music_count / len(orig_in_range) > 0.3:
+            logger.info(f"Пропуск момента {start:.1f}-{end:.1f}: {music_count}/{len(orig_in_range)} музыка в оригинале")
+            return None
+
+        try:
+            score = int(float(m.get("score") or 5))
+        except (ValueError, TypeError):
+            logger.warning(f"Момент с некорректным score пропущен: {m}")
+            return None
+
+        return VideoMoment(
+            start=round(start, 2),
+            end=round(end, 2),
+            title=m.get("title", f"Момент {fallback_index}"),
+            description=m.get("description", ""),
+            score=score,
+            hook=m.get("hook"),
+            mood=m.get("mood", "upbeat"),
+        )
+
+    async def _top_up_moments(
+        self,
+        kept: list[VideoMoment],
+        target: int,
+        segments: list[TranscriptSegment],
+        all_segments: list[TranscriptSegment],
+        total_duration: float,
+        min_duration: int,
+        max_duration: int,
+        detected_lang: str,
+    ) -> list[VideoMoment]:
+        """If validation left us short of the target, ask for more — up to 2 rounds, one
+        request per under-filled 900s window, listing already-chosen ranges so the model
+        doesn't just re-propose the same moments."""
+        if len(kept) >= target or not segments:
+            return kept
+
+        windows = self._chunk_windows(total_duration)
+        share = max(1, round(target / len(windows)))
+
+        for round_idx in range(1, 3):
+            if len(kept) >= target:
+                break
+            before_round = len(kept)
+            requested_total = 0
+            received_total = 0
+
+            for w_start, w_end in windows:
+                if len(kept) >= target:
+                    break
+                window_segments = [s for s in segments if s.end > w_start and s.start < w_end]
+                if not window_segments:
+                    continue
+                window_kept = [m for m in kept if m.end > w_start and m.start < w_end]
+                needed = min(target - len(kept), share - len(window_kept))
+                if needed <= 0:
+                    continue
+                requested_total += needed
+
+                transcript = self._format_transcript(window_segments)
+                existing_ranges = ", ".join(f"[{m.start:.0f}-{m.end:.0f}]" for m in window_kept) or "нет"
+                prompt = TOP_UP_PROMPT_TEMPLATE.format(
+                    transcript=transcript,
+                    needed=needed,
+                    min_dur=min_duration,
+                    max_dur=max_duration,
+                    detected_lang=detected_lang,
+                    existing_ranges=existing_ranges,
+                )
+
+                try:
+                    raw = await self._call_provider(prompt)
+                    try:
+                        data = self._parse_json_response(raw)
+                    except (ValueError, json.JSONDecodeError):
+                        logger.warning(f"Топ-ап раунд {round_idx}: не-JSON, retry...")
+                        raw = await self._call_provider(prompt)
+                        data = self._parse_json_response(raw)
+                except Exception as e:
+                    # A single window's provider call failing must not fail the whole job —
+                    # skip this window, keep whatever we already have.
+                    logger.warning(f"Топ-ап раунд {round_idx} ({w_start:.0f}-{w_end:.0f}): ошибка провайдера: {e}")
+                    continue
+
+                raw_moments = (
+                    data if isinstance(data, list) else data.get("moments", data.get("clips", data.get("shorts", [])))
+                )
+                received_total += len(raw_moments)
+
+                new_candidates = []
+                for i, m in enumerate(raw_moments):
+                    validated = self._validate_moment(
+                        m,
+                        segments,
+                        all_segments,
+                        total_duration,
+                        min_duration,
+                        max_duration,
+                        fallback_index=len(kept) + i + 1,
+                    )
+                    if validated:
+                        new_candidates.append(validated)
+
+                kept = self._dedupe(kept + new_candidates)
+
+            gained = len(kept) - before_round
+            logger.info(
+                f"Топ-ап раунд {round_idx}: запрошено {requested_total}, получено {received_total}, "
+                f"добавлено {gained}, всего {len(kept)}/{target}"
+            )
+            if gained == 0:
+                break  # this round found nothing new anywhere — another round won't either
+
+        return kept
+
     async def analyze(
         self,
         segments: list[TranscriptSegment],
@@ -535,81 +840,25 @@ class MomentAnalyzer:
         else:
             moments_data = data.get("moments", data.get("clips", data.get("shorts", [])))
 
-        moments = []
         total_duration = all_segments[-1].end if all_segments else (segments[-1].end if segments else 0)
 
         logger.info(f"AI вернул {len(moments_data)} моментов, total_duration={total_duration:.1f}s")
 
-        for m in moments_data:
-            if not isinstance(m, dict):
-                logger.warning(f"Момент не является объектом, пропущен: {m}")
-                continue
+        candidates: list[VideoMoment] = []
+        for i, m in enumerate(moments_data):
+            validated = self._validate_moment(
+                m, segments, all_segments, total_duration, min_duration, max_duration, fallback_index=i + 1
+            )
+            if validated:
+                candidates.append(validated)
 
-            try:
-                start = float(m.get("start", 0))
-                end = float(m.get("end", 0))
-            except (ValueError, TypeError):
-                logger.warning(f"Момент с некорректными start/end пропущен: {m}")
-                continue
+        moments = self._dedupe(candidates)
+        logger.info(f"После валидации и дедупликации: {len(moments)} моментов")
 
-            logger.info(f"Момент: {start:.1f}-{end:.1f} '{m.get('title', '?')}'")
-
-            if start >= end or (start == 0 and end == 0):
-                logger.info("  -> пропуск: невалидные таймкоды")
-                continue
-            if end > total_duration + 30:
-                logger.info(f"  -> пропуск: end ({end:.1f}) > total_duration ({total_duration:.1f})")
-                continue
-
-            # Привязка границ к реальным сегментам речи (убираем тишину)
-            start, end = self._snap_to_speech(segments, start, end)
-            if start >= end:
-                logger.info("  -> пропуск: snap_to_speech обнулил диапазон")
-                continue
-
-            duration = end - start
-            if duration < min_duration:
-                gap = min_duration - duration
-                start = max(0, start - gap / 2)
-                end = min(total_duration, end + gap / 2)
-                duration = end - start
-            # Слишком длинные — всегда обрезаем до заданного лимита
-            if duration > max_duration:
-                end = start + max_duration
-                duration = max_duration
-                logger.info(f"  -> обрезан до {duration:.0f}s")
-
-            # Проверка плотности речи — минимум 70% времени должна быть речь
-            speech_ratio = self._speech_density(segments, start, end)
-            if speech_ratio < 0.7:
-                logger.info(f"Пропуск момента {start:.1f}-{end:.1f}: речь {speech_ratio:.0%} (< 70%)")
-                continue
-
-            # Проверка: нет ли музыки в оригинале в этом диапазоне
-            orig_in_range = [s for s in all_segments if s.end > start and s.start < end]
-            music_count = sum(1 for s in orig_in_range if self._is_music_segment(s))
-            if orig_in_range and music_count / len(orig_in_range) > 0.3:
-                logger.info(
-                    f"Пропуск момента {start:.1f}-{end:.1f}: {music_count}/{len(orig_in_range)} музыка в оригинале"
-                )
-                continue
-
-            try:
-                score = int(float(m.get("score") or 5))
-            except (ValueError, TypeError):
-                logger.warning(f"Момент с некорректным score пропущен: {m}")
-                continue
-
-            moments.append(
-                VideoMoment(
-                    start=round(start, 2),
-                    end=round(end, 2),
-                    title=m.get("title", f"Момент {len(moments) + 1}"),
-                    description=m.get("description", ""),
-                    score=score,
-                    hook=m.get("hook"),
-                    mood=m.get("mood", "upbeat"),
-                )
+        target = max_moments if max_moments > 0 else self._compute_auto_target(segments, min_duration, max_duration)
+        if len(moments) < target:
+            moments = await self._top_up_moments(
+                moments, target, segments, all_segments, total_duration, min_duration, max_duration, detected_lang
             )
 
         moments.sort(key=lambda x: x.score, reverse=True)
