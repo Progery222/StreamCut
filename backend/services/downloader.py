@@ -15,8 +15,9 @@ logger = logging.getLogger(__name__)
 RUMBLE_IMPERSONATE_FALLBACKS = ("safari", "firefox")
 
 # Parallel fragment downloads for HLS/DASH sources. Rumble serves 1080p as HLS (10 s ~6 MB
-# fragments); one-at-a-time fetching capped at ~1.4 MiB/s, 4 in parallel measured ~8.5 MiB/s
-# from by01 (2026-09-30). Progressive single-file formats (most YouTube) are unaffected.
+# fragments); one-at-a-time fetching capped at ~1.4 MiB/s, 4 in parallel measured 5.4-8.5 MiB/s
+# from by01 (2026-09-30; percent is clamped because parallel fragments overshoot the
+# size estimate). Progressive single-file formats (most YouTube) are unaffected.
 HLS_CONCURRENT_FRAGMENTS = 4
 
 
@@ -119,7 +120,7 @@ class VideoDownloader:
                 total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
                 downloaded = d.get("downloaded_bytes", 0)
                 if total > 0:
-                    percent = int((downloaded / total) * 100)
+                    percent = min(100, int((downloaded / total) * 100))
                     progress_callback(percent)
 
         ydl_opts = {
@@ -309,7 +310,7 @@ class VideoDownloader:
                     total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
                     downloaded = d.get("downloaded_bytes", 0)
                     if total > 0:
-                        percent = int((downloaded / total) * 100)
+                        percent = min(100, int((downloaded / total) * 100))
                         progress_callback(percent)
 
             ydl_opts = {
