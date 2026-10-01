@@ -47,6 +47,11 @@ celery_app.conf.update(
     task_soft_time_limit=settings.celery_task_soft_time_limit_seconds,  # raises into pipeline try/except first
     task_acks_late=True,  # redeliver on worker crash (needs the idempotency guard below)
     task_reject_on_worker_lost=True,
+    # With acks_late the Redis broker re-delivers any task not acked within visibility_timeout
+    # (default 3600 s) — while it is still running. Jobs may run up to task_time_limit, so a
+    # >1 h job (long download + "Максимум" renders) was executed twice; the first run deleted
+    # the source and the second then failed, flipping a finished job to "error" (2026-09-30).
+    broker_transport_options={"visibility_timeout": settings.celery_task_time_limit_seconds + 1800},
     worker_max_tasks_per_child=settings.celery_max_tasks_per_child,  # bound CUDA/Python memory growth
     beat_schedule={
         "cleanup-old-files": {

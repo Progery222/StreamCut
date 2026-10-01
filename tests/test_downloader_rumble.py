@@ -194,3 +194,11 @@ def test_youtube_403_does_not_try_fingerprints(monkeypatch):
     with pytest.raises(yt_dlp.utils.DownloadError):
         _run_with_rumble_retry(YT_URL, {}, lambda ydl: ydl.extract_info(YT_URL))
     assert len(calls) == 1
+
+
+def test_video_download_opts_fetch_hls_fragments_in_parallel(tmp_path):
+    from services.downloader import HLS_CONCURRENT_FRAGMENTS
+
+    opts = VideoDownloader(tmp_path)._get_ydl_opts("job1")
+    assert HLS_CONCURRENT_FRAGMENTS > 1
+    assert opts["concurrent_fragment_downloads"] == HLS_CONCURRENT_FRAGMENTS
