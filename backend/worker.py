@@ -435,21 +435,6 @@ async def _process_video_async(job_id: str, url: str, options: dict, task=None):
         except json.JSONDecodeError:
             pass
 
-    # A copy of this job is already running (duplicate delivery): don't start a second one.
-    # TTL = hard time limit, so a crashed worker's lock expires before visibility_timeout
-    # redelivers the task.
-    running_key = f"job:{job_id}:running"
-    if not _redis.set(running_key, "1", nx=True, ex=settings.celery_task_time_limit_seconds):
-        logger.warning(f"[{job_id}] Уже выполняется — повторная доставка пропущена")
-        return {"status": "duplicate"}
-
-    try:
-        return await _process_video_guarded(job_id, url, options, task)
-    finally:
-        _redis.delete(running_key)
-
-
-async def _process_video_guarded(job_id: str, url: str, options: dict, task=None):
     local_batch_id = options.get("local_batch_id")
     batch_slot: str | None = None
 
