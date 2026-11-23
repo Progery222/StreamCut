@@ -25,15 +25,20 @@ WORKDIR /app
 # cu128 (CUDA 12.8) is required for RTX 5080 / Blackwell (sm_120); cu121 has no sm_120 kernels.
 ENV PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu128
 
-COPY requirements.txt ./
+COPY requirements.txt constraints-gpu.txt ./
 # When built from repo root context, backend/requirements.txt may exist
 RUN if [ -f backend/requirements.txt ]; then cp backend/requirements.txt requirements.txt; fi
+# Every pip install from here on resolves to the last known-good versions (constraints-gpu.txt).
+# The torch step below uses only the cu128 index, which lacks some exact pins, so it pins torch
+# itself and the constraint is applied from the PyPI steps on.
+ARG TORCH_PINS="torch==2.11.0+cu128 torchvision==0.26.0+cu128"
 # Install CUDA-enabled PyTorch for GPU acceleration (YOLOv8, MediaPipe).
 # Use --index-url (not extra) to FORCE the cu128 build: PyPI's default torch is a cu13
 # wheel that pulls nvidia-cudnn-cu13, which then collides with CTranslate2's cu12 cuDNN
 # in the same process (two cuDNN majors -> SIGSEGV when YOLO loads after whisper).
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu128 torch torchvision \
+    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu128 $TORCH_PINS \
+    && export PIP_CONSTRAINT=/app/constraints-gpu.txt \
     && pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir \
         "openai>=1.60.0" \
