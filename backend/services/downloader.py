@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -27,6 +28,21 @@ class RumbleBlockedError(Exception):
     Distinct from a generic yt-dlp DownloadError so the API/pipeline can surface a clean
     user-facing message instead of a raw extractor traceback.
     """
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Make ``dst`` a hard link to ``src``; copy only when linking is impossible.
+
+    The job file and its URL cache entry live in the same downloads dir, so a hard link keeps
+    one set of blocks on disk instead of two full copies of every source video (2026-11-23 the
+    copies filled by01's root disk). Nothing writes into these files after download — ffmpeg,
+    cv2 and the uploaders only read them — so sharing the inode is safe.
+    """
+    dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
 
 
 def _is_rumble_403(url: str, exc: Exception) -> bool:
@@ -172,8 +188,6 @@ class VideoDownloader:
             if local_path.exists() and local_path.is_file():
                 ext = local_path.suffix.lstrip(".") or "mp4"
                 target = self.output_dir / f"{job_id}.{ext}"
-                import shutil
-
                 shutil.copy2(local_path, target)
                 logger.info(f"Video from local path: {local_path} -> {target}")
                 return target, None
@@ -185,9 +199,9 @@ class VideoDownloader:
                 cached = self.output_dir / f"{url_hash}.{ext}"
                 if cached.exists() and cached.stat().st_size > 0:
                     target = self.output_dir / f"{job_id}.{ext}"
-                    import shutil
-
-                    shutil.copy2(cached, target)
+                    _link_or_copy(cached, target)
+                    # Reset the age so cleanup_files does not sweep a source a running job reads.
+                    os.utime(target)
                     logger.info(f"Video from local cache: {cached}")
                     title = _extract_title()
                     return target, title
@@ -223,13 +237,11 @@ class VideoDownloader:
                     path = self.output_dir / f"{job_id}.{ext}"
                     if path.exists():
                         # Save to local cache
-                        import shutil
-
                         cache_path = self.output_dir / f"{url_hash}.{ext}"
                         if not cache_path.exists():
                             # Atomic publish: a concurrent same-URL job never reads a half-copied cache.
                             tmp_cache = self.output_dir / f"{url_hash}.{ext}.{job_id}.tmp"
-                            shutil.copy2(path, tmp_cache)
+                            _link_or_copy(path, tmp_cache)
                             tmp_cache.replace(cache_path)
                         # Upload to MinIO cache
                         if storage.enabled:
@@ -272,8 +284,6 @@ class VideoDownloader:
             if local_path.exists() and local_path.is_file():
                 ext = local_path.suffix.lstrip(".") or "m4a"
                 target = self.output_dir / f"{job_id}.{ext}"
-                import shutil
-
                 shutil.copy2(local_path, target)
                 logger.info(f"Audio from local path: {local_path} -> {target}")
                 return target, None
@@ -285,9 +295,8 @@ class VideoDownloader:
                 cached = self.output_dir / f"{url_hash}.{ext}"
                 if cached.exists() and cached.stat().st_size > 0:
                     target = self.output_dir / f"{job_id}.{ext}"
-                    import shutil
-
-                    shutil.copy2(cached, target)
+                    _link_or_copy(cached, target)
+                    os.utime(target)
                     logger.info(f"Audio from local cache: {cached}")
                     title = _extract_title()
                     return target, title
@@ -341,13 +350,11 @@ class VideoDownloader:
                 path = self.output_dir / f"{job_id}.{ext}"
                 if path.exists():
                     # Save to local cache
-                    import shutil
-
                     cache_path = self.output_dir / f"{url_hash}.{ext}"
                     if not cache_path.exists():
                         # Atomic publish: a concurrent same-URL job never reads a half-copied cache.
                         tmp_cache = self.output_dir / f"{url_hash}.{ext}.{job_id}.tmp"
-                        shutil.copy2(path, tmp_cache)
+                        _link_or_copy(path, tmp_cache)
                         tmp_cache.replace(cache_path)
                     # Upload to MinIO cache
                     if storage.enabled:
