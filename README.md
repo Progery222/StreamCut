@@ -60,11 +60,15 @@ Celery Worker
 
 ## Quick Start
 
+Full self-hosting guide (requirements, GPU server, exposing it safely, troubleshooting):
+[docs/deploy/self-hosting.md](docs/deploy/self-hosting.md).
+
 ```bash
-cd /opt/StreamCut
+git clone https://github.com/Progery222/StreamCut.git
+cd StreamCut
 cp .env.example .env
-# edit .env and set OPENAI_API_KEY and JWT_SECRET
-docker compose up -d
+# edit .env: set OPENAI_API_KEY and a generated JWT_SECRET
+docker compose up -d --build
 ```
 
 Open the app:
@@ -99,11 +103,14 @@ docker compose restart backend worker nginx
 docker compose down
 ```
 
-GPU worker overlay:
+GPU server (production mode, resource limits; set `TRANSCRIPTION_PROVIDER=local` in `.env`):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+./scripts/deploy.sh
+# or: docker compose -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.prod.yml up -d --build
 ```
+
+`docker-compose.coolify.yml` is the config of our own server (host paths, external network) — do not use it elsewhere.
 
 ## Swagger / OpenAPI
 
@@ -228,14 +235,17 @@ curl -X POST http://127.0.0.1:8092/api/jobs \
 
 ## Environment
 
-Copy `.env.example` to `.env`. Never commit real `.env` files.
+Copy `.env.example` to `.env` — every variable is documented there. Never commit real `.env` files.
+
+`docker-compose.yml` loads `.env.production` (a placeholder template kept in Git) first and `.env` second,
+so `.env` wins. A key missing from `.env` falls back to the placeholder: keep unused keys in `.env` empty instead of deleting them.
 
 Required for normal AI processing:
 
 | Variable | Required | Description |
 |---|---|---|
-| `OPENAI_API_KEY` | Yes | OpenAI key for Whisper/OpenAI analysis |
-| `JWT_SECRET` | Yes | JWT signing secret, must be changed in production |
+| `OPENAI_API_KEY` | Yes, unless you use Groq + `LLM_BASE_URL` | OpenAI key for Whisper/OpenAI analysis |
+| `JWT_SECRET` | Yes | JWT signing secret; with `APP_ENV=production` the app refuses to start on the default |
 | `REDIS_URL` | Yes | Redis connection string; Compose uses `redis://redis:6379/0` |
 | `STORAGE_PATH` | Yes | Container path for storage, default `/app/storage` |
 
@@ -245,15 +255,18 @@ Common runtime settings:
 |---|---|---|
 | `APP_ENV` | `local` | `local`, `development`, `staging`, `production` |
 | `APP_BASE_URL` | `http://localhost:8092` | Public URL used for OAuth callbacks |
-| `CORS_ORIGINS` | `*` | Comma-separated CORS origins |
+| `CORS_ORIGINS` | `http://localhost:8092` | Comma-separated CORS origins |
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `STREAMCUT_HTTP_PORT` | `8092` | Host port for Nginx |
 | `STREAMCUT_BACKEND_HOST_PORT` | `18003` | Local-only backend debug port |
 | `CELERY_CONCURRENCY` | `2` | Worker process count |
 | `MAX_VIDEO_DURATION` | `3600` | Download guard in seconds |
 | `MAX_SHORTS` | `7` | Default generation limit |
-| `MIN_SHORT_DURATION` | `15` | Default min clip length |
-| `MAX_SHORT_DURATION` | `60` | Default max clip length |
+| `MIN_SHORT_DURATION` | `30` | Default min clip length |
+| `MAX_SHORT_DURATION` | `90` | Default max clip length |
+| `TRANSCRIPTION_PROVIDER` | `openai` | `openai`, `groq`, `local` (faster-whisper on GPU) |
+| `ANALYZER_PROVIDER` | `openai` | `openai`, `gemini`, `ollama` |
+| `FILE_MAX_AGE_HOURS` | `24` | Local files older than this are cleaned up |
 | `JOB_STATE_TTL_SECONDS` | `86400` | Redis job state lifetime |
 | `PRESET_TTL_SECONDS` | `7776000` | Redis preset lifetime |
 
@@ -261,14 +274,15 @@ Optional integrations:
 
 | Variable | Description |
 |---|---|
-| `GROQ_API_KEY` | Enables Groq transcription when `TRANSCRIPTION_PROVIDER=groq` |
+| `GROQ_API_KEY` | Groq transcription (`TRANSCRIPTION_PROVIDER=groq`) and fallback for `local` |
+| `LLM_BASE_URL`, `LLM_API_KEY` | OpenAI-compatible chat endpoint (e.g. OpenRouter) for analysis and posts |
 | `GEMINI_API_KEY` | Enables Gemini analysis when `ANALYZER_PROVIDER=gemini` |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Local Ollama analysis settings |
-| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | YouTube OAuth publishing |
-| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | TikTok OAuth publishing |
-| `OAUTH_ENCRYPTION_KEY` | Fernet key for stored OAuth tokens |
-| `MINIO_*` | MinIO/S3-compatible storage |
-| `R2_*` | Cloudflare R2-compatible storage |
+| `OPENAI_PROXY` | Forward proxy for OpenAI traffic only (geo-blocked egress) |
+| `FLARESOLVERR_URL` | FlareSolverr for Rumble Cloudflare 403s (not part of `docker-compose.yml`) |
+| `MINIO_*` | MinIO/S3-compatible storage (not part of `docker-compose.yml`; empty = local disk) |
+| `R2_*` | Cloudflare R2-compatible storage (legacy) |
+| `YOUTUBE_*`, `TIKTOK_*`, `OAUTH_ENCRYPTION_KEY` | OAuth publishing — router not wired into `main.py` yet |
 
 ## Project Structure
 
@@ -364,8 +378,9 @@ cd frontend && python3 -m http.server 3000
 
 ## Deployment Notes
 
-- Keep `.env`, `.env.production`, private keys, and cloud credentials out of Git.
+- Keep `.env`, private keys, and cloud credentials out of Git (`.env.production` in Git is a placeholder template only — never put real values there).
 - Use a strong `JWT_SECRET` in production.
+- Registration is open to anyone who can reach the app: put access control (VPN, Cloudflare Access, proxy auth) in front of a public deployment.
 - Set `APP_BASE_URL` to the externally reachable URL before enabling OAuth callbacks.
 - Keep Redis internal unless you intentionally manage access controls.
 - Use `docker compose logs -f backend worker` to debug processing failures.
