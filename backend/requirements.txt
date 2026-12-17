@@ -22,7 +22,7 @@ opencv-python-headless
 numpy
 requests>=2.31.0
 ultralytics>=8.3.0
-mediapipe
+# mediapipe==0.10.15 is installed with --no-deps in Dockerfiles (0.10.14 was removed from PyPI; 0.10.15 metadata caps numpy<2 while opencv 5.x needs numpy>=2)
 python-jose[cryptography]==3.3.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.1.3

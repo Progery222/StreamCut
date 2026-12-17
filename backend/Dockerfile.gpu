@@ -44,7 +44,13 @@ RUN pip install --no-cache-dir --upgrade pip \
         "openai>=1.60.0" \
         "httpx>=0.28.0" \
         "ultralytics>=8.3.0" \
-        "mediapipe==0.10.14" \
+        "absl-py" \
+        "attrs>=19.1.0" \
+        "flatbuffers>=2.0" \
+        "matplotlib" \
+        "opencv-contrib-python" \
+        "protobuf>=4.25.3,<5" \
+        "sounddevice>=0.4.4" \
         "python-jose[cryptography]==3.3.0" \
         "passlib[bcrypt]==1.7.4" \
         "bcrypt==4.1.3" \
@@ -53,7 +59,8 @@ RUN pip install --no-cache-dir --upgrade pip \
         "google-auth-httplib2==0.2.0" \
         "cryptography==42.0.8" \
         "google-genai>=1.0.0" \
-        "boto3>=1.34.0"
+        "boto3>=1.34.0" \
+    && pip install --no-cache-dir --no-deps "mediapipe==0.10.15"
 
 # CTranslate2 (faster-whisper backend) dlopen's cuDNN 9 / cuBLAS at runtime. The cu128 torch
 # wheel already pulls nvidia-cudnn-cu12 / nvidia-cublas-cu12 as deps (shared with CTranslate2 —
