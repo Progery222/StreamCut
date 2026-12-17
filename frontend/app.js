@@ -1,3 +1,16 @@
+async function extractErrorMessage(res, fallback) {
+  const text = await res.text().catch(() => "");
+  if (text) {
+    try {
+      const data = JSON.parse(text);
+      if (data && data.detail) return typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch {
+      return `HTTP ${res.status}: ${text.slice(0, 200)}`;
+    }
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
 const API_BASE = "/api";
 
 function resolveAssetUrl(url) {
@@ -95,13 +108,13 @@ async function authSubmit() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
       });
-      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || "Ошибка"); }
+      if (!res.ok) throw new Error(await extractErrorMessage(res, "Ошибка"));
     }
     const form = new URLSearchParams();
     form.append("username", username);
     form.append("password", password);
     const res = await fetch(`${API_BASE}/auth/login`, { method: "POST", body: form });
-    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || "Ошибка входа"); }
+    if (!res.ok) throw new Error(await extractErrorMessage(res, "Ошибка входа"));
     const data = await res.json();
     localStorage.setItem("token", data.access_token);
     await checkAuth();
@@ -334,8 +347,7 @@ async function startBatchProcessing(urls) {
       }),
     });
     if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.detail || "Ошибка создания batch");
+      throw new Error(await extractErrorMessage(response, "Ошибка создания batch"));
     }
     const batch = await response.json();
     currentBatchId = batch.batch_id;
@@ -517,8 +529,7 @@ async function startProcessing() {
       }),
     });
     if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.detail || "Ошибка создания задачи");
+      throw new Error(await extractErrorMessage(response, "Ошибка создания задачи"));
     }
     const job = await response.json();
     currentJobId = job.job_id;
@@ -1665,8 +1676,7 @@ async function submitLocalBatch() {
       }),
     });
     if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || "Ошибка создания локального батча");
+      throw new Error(await extractErrorMessage(res, "Ошибка создания локального батча"));
     }
     const batch = await res.json();
     currentBatchId = batch.batch_id;

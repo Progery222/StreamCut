@@ -26,6 +26,17 @@ class FakeRedis:
     def sadd(self, key, value):
         self.sets.setdefault(key, set()).add(value)
 
+    def delete(self, *keys):
+        removed = 0
+        for k in keys:
+            if k in self.values:
+                del self.values[k]
+                removed += 1
+            if k in self.sets:
+                del self.sets[k]
+                removed += 1
+        return removed
+
     def srem(self, key, *values):
         s = self.sets.get(key)
         if s:
@@ -198,3 +209,19 @@ def test_stop_batch_empty_is_idempotent():
     resp = service.stop_batch("b1", "alice")
 
     assert resp == StopResponse(stopped=[], already_terminal=[], total=0)
+
+
+def test_create_job_rolls_back_redis_on_enqueue_error():
+    class FailingCelery(FakeCelery):
+        def send_task(self, name, args, task_id):
+            raise RuntimeError("broker mismatch")
+
+    redis = FakeRedis()
+    service = JobService(redis, FailingCelery())
+
+    with pytest.raises(RuntimeError, match="broker mismatch"):
+        service.create_job(CreateJobRequest(url="https://example.com/video"), "alice")
+
+    assert redis.smembers(ACTIVE_JOBS_KEY) == set()
+    assert redis.smembers("user_jobs:alice") == set()
+    assert redis.values == {}

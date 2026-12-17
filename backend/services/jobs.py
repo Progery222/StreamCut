@@ -86,6 +86,15 @@ class JobService:
         self.redis.sadd(_user_jobs_key(username), job_id)
         self.redis.sadd(ACTIVE_JOBS_KEY, job_id)
 
+    def _rollback_unqueued_job(self, job_id: str, username: str, batch_id: str | None = None) -> None:
+        """Remove Redis state/index entries if broker enqueue fails so no zombie pending job leaks."""
+        self.redis.srem(ACTIVE_JOBS_KEY, job_id)
+        self.redis.srem(_user_jobs_key(username), job_id)
+        if batch_id:
+            self.redis.srem(f"batch:{batch_id}", job_id)
+            self.redis.delete(f"job:{job_id}:batch")
+        self.redis.delete(f"job:{job_id}:state", f"job:{job_id}:owner")
+
     def count_user_active_jobs(self, username: str) -> int:
         job_ids = self._decode_many(self.redis.smembers(_user_jobs_key(username)))
         if not job_ids:
@@ -217,7 +226,11 @@ class JobService:
         self.set_job_state(job_id, "pending", 0, "Задача создана, ожидает обработки")
         self.redis.set(f"job:{job_id}:owner", username)
         self._index_job(job_id, username)
-        self.enqueue_process_video(job_id, request.url, options)
+        try:
+            self.enqueue_process_video(job_id, request.url, options)
+        except Exception:
+            self._rollback_unqueued_job(job_id, username)
+            raise
 
         return JobResponse(
             job_id=job_id,
@@ -241,7 +254,11 @@ class JobService:
             self._index_job(job_id, username)
             self.redis.sadd(f"batch:{batch_id}", job_id)
             self.redis.setex(f"job:{job_id}:batch", BATCH_TTL_SECONDS, batch_id)
-            self.enqueue_process_video(job_id, url, options)
+            try:
+                self.enqueue_process_video(job_id, url, options)
+            except Exception:
+                self._rollback_unqueued_job(job_id, username, batch_id=batch_id)
+                raise
 
             jobs.append(
                 JobResponse(
@@ -355,7 +372,11 @@ class JobService:
                 "output_folder_name": folder,
                 "source_filename": raw_name,
             }
-            self.enqueue_process_video(job_id, str(path), options)
+            try:
+                self.enqueue_process_video(job_id, str(path), options)
+            except Exception:
+                self._rollback_unqueued_job(job_id, username, batch_id=batch_id)
+                raise
 
             jobs.append(
                 JobResponse(

@@ -2,6 +2,8 @@
 fastapi==0.111.0
 uvicorn[standard]==0.30.0
 celery==5.3.6
+# kombu 5.7+ requires redis-py >= 6.1 while redis is pinned to 5.0.4 (matches constraints-gpu.txt)
+kombu==5.6.2
 redis==5.0.4
 yt-dlp>=2026.8.19
 curl_cffi>=0.7.0,<0.15
